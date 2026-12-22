@@ -1,0 +1,216 @@
+#!/bin/sh
+# Minimal initramfs init for Xiaomi Mi 6X (wayne).
+# Mounts vendor (modules/firmware), loads essential modules, mounts userdata
+# and hands over to its init. Falls back to a serial rescue shell on errors.
+
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+
+log_msg() {
+	echo "wayne-initramfs: $*" > /dev/kmsg 2>/dev/null || true
+}
+
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts 2>/dev/null
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+
+if [ -w /proc/sys/kernel/hotplug ]; then
+	echo /sbin/mdev > /proc/sys/kernel/hotplug
+fi
+mdev -s 2>/dev/null
+
+setup_usb_acm() {
+	mkdir -p /sys/kernel/config 2>/dev/null || true
+	mount -t configfs none /sys/kernel/config 2>/dev/null || true
+	g=/sys/kernel/config/usb_gadget/wayne
+	mkdir -p "$g" 2>/dev/null || true
+	echo 0x1d6b > "$g/idVendor" 2>/dev/null || true
+	echo 0x0104 > "$g/idProduct" 2>/dev/null || true
+	mkdir -p "$g/strings/0x409" "$g/configs/c.1/strings/0x409" 2>/dev/null || true
+	echo wayne > "$g/strings/0x409/serialnumber" 2>/dev/null || true
+	echo Xiaomi > "$g/strings/0x409/manufacturer" 2>/dev/null || true
+	echo "Mi 6X" > "$g/strings/0x409/product" 2>/dev/null || true
+	echo ACM > "$g/configs/c.1/strings/0x409/configuration" 2>/dev/null || true
+	mkdir -p "$g/functions/acm.usb0" 2>/dev/null || true
+	if [ -d "$g/functions/acm.usb0" ] && [ ! -e "$g/configs/c.1/acm.usb0" ]; then
+		ln -s "$g/functions/acm.usb0" "$g/configs/c.1/acm.usb0" 2>/dev/null || true
+	fi
+	udc=""
+	for u in /sys/class/udc/*; do
+		[ -e "$u" ] || continue
+		udc=$(basename "$u")
+		echo "$udc" > "$g/UDC" 2>/dev/null || true
+		break
+	done
+	log_msg "USB ACM gadget setup complete (UDC: ${udc:-none})"
+}
+
+setup_usb_acm
+
+rescue_shell() {
+	echo "wayne initramfs: $*"
+	log_msg "rescue shell: $*"
+	echo "Dropping to rescue shell (display/serial/USB ACM)."
+	i=0
+	while [ ! -c /dev/ttyGS0 ] && [ "$i" -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ -c /dev/ttyGS0 ]; then
+		echo "wayne initramfs: $*" > /dev/ttyGS0 2>/dev/null || true
+		( setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1' ) &
+	fi
+	exec sh
+}
+
+find_part() {
+	name="$1"
+	i=0
+	while [ "$i" -lt 30 ]; do
+		for uevent in /sys/class/block/*/uevent; do
+			[ -f "$uevent" ] || continue
+			if grep -q "^PARTNAME=${name}$" "$uevent"; then
+				dev="/dev/$(basename "$(dirname "$uevent")")"
+				if [ -b "$dev" ]; then
+					echo "$dev"
+					return 0
+				fi
+			fi
+		done
+		if [ -e "/dev/disk/by-partlabel/${name}" ]; then
+			echo "/dev/disk/by-partlabel/${name}"
+			return 0
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
+}
+
+VENDOR_DEV=$(find_part vendor || true)
+if [ -n "$VENDOR_DEV" ]; then
+	mkdir -p /vendor
+	if mount -t ext4 -o ro "$VENDOR_DEV" /vendor 2>/dev/null ||
+	   mount -t auto -o ro "$VENDOR_DEV" /vendor 2>/dev/null; then
+		log_msg "mounted vendor at /vendor ($VENDOR_DEV)"
+		if [ -d /vendor/lib/modules ]; then
+			mkdir -p /lib/modules
+			mount --bind /vendor/lib/modules /lib/modules 2>/dev/null
+		else
+			log_msg "vendor module directory not found"
+		fi
+		if [ -d /vendor/lib/firmware ]; then
+			mkdir -p /lib/firmware
+			mount --bind /vendor/lib/firmware /lib/firmware 2>/dev/null
+			log_msg "firmware bind-mounted from vendor"
+		else
+			log_msg "vendor firmware directory not found"
+		fi
+	else
+		log_msg "failed to mount vendor ($VENDOR_DEV)"
+	fi
+else
+	log_msg "vendor partition not found"
+fi
+
+for mod in msm panel-novatek-nt36672a novatek-nvt-ts \
+	dwc3-qcom phy-qcom-qusb2 qcom-q6v5-mss ath10k_snoc; do
+	if modprobe "$mod" 2>/dev/null; then
+		log_msg "loaded module $mod"
+	else
+		log_msg "module $mod not loaded"
+	fi
+done
+
+ROOT_DEV=$(find_part userdata || true)
+if [ -z "$ROOT_DEV" ]; then
+	rescue_shell "userdata partition not found"
+fi
+
+log_msg "checking userdata filesystem on $ROOT_DEV"
+if command -v e2fsck >/dev/null 2>&1; then
+	e2fsck -fy "$ROOT_DEV" >/dev/kmsg 2>&1
+	fsck_rc=$?
+	log_msg "e2fsck -fy exited with $fsck_rc"
+else
+	log_msg "e2fsck not available; skipping userdata check"
+fi
+
+log_msg "resizing userdata filesystem on $ROOT_DEV"
+if command -v resize2fs >/dev/null 2>&1; then
+	if resize2fs "$ROOT_DEV" >/dev/kmsg 2>&1; then
+		log_msg "userdata filesystem resized"
+	else
+		log_msg "resize2fs failed on userdata; continuing without resize"
+	fi
+else
+	log_msg "resize2fs not available; skipping userdata resize"
+fi
+
+mkdir -p /newroot
+if ! mount -t ext4 -o rw "$ROOT_DEV" /newroot 2>/dev/null &&
+   ! mount -t ext4 -o ro "$ROOT_DEV" /newroot 2>/dev/null &&
+   ! mount -t auto -o ro "$ROOT_DEV" /newroot 2>/dev/null; then
+	rescue_shell "failed to mount userdata ($ROOT_DEV)"
+fi
+log_msg "mounted userdata at /newroot ($ROOT_DEV)"
+
+if [ -n "$VENDOR_DEV" ] && [ -d /vendor ]; then
+	mkdir -p /newroot/vendor
+	if mount --bind /vendor /newroot/vendor 2>/dev/null; then
+		log_msg "bind-mounted /vendor into /newroot/vendor"
+	else
+		log_msg "failed to bind-mount /vendor into /newroot/vendor"
+	fi
+	if [ -d /vendor/lib/modules ]; then
+		mkdir -p /newroot/lib/modules
+		if mount --bind /vendor/lib/modules /newroot/lib/modules 2>/dev/null; then
+			log_msg "bind-mounted vendor modules into /newroot/lib/modules"
+		else
+			log_msg "failed to bind-mount vendor modules into /newroot/lib/modules"
+		fi
+	fi
+	if [ -d /vendor/lib/firmware ]; then
+		mkdir -p /newroot/lib/firmware
+		if mount --bind /vendor/lib/firmware /newroot/lib/firmware 2>/dev/null; then
+			log_msg "bind-mounted vendor firmware into /newroot/lib/firmware"
+		else
+			log_msg "failed to bind-mount vendor firmware into /newroot/lib/firmware"
+		fi
+	fi
+fi
+
+INIT=""
+for cand in /sbin/init /usr/lib/systemd/systemd /bin/init; do
+	if [ -x "/newroot${cand}" ]; then
+		INIT="$cand"
+		break
+	fi
+done
+if [ -z "$INIT" ]; then
+	rescue_shell "no init found on userdata"
+fi
+
+mkdir -p /newroot/proc /newroot/sys /newroot/dev
+mount --move /proc /newroot/proc 2>/dev/null || true
+mount --move /sys /newroot/sys 2>/dev/null || true
+mount --move /dev /newroot/dev 2>/dev/null || true
+
+if [ -c /newroot/dev/ttyGS0 ]; then
+	shell=""
+	for s in /bin/sh /bin/bash /usr/bin/bash; do
+		if [ -x "/newroot$s" ]; then
+			shell="$s"
+			break
+		fi
+	done
+	if [ -n "$shell" ]; then
+		setsid sh -c 'exec chroot /newroot "$1" </newroot/dev/ttyGS0 >/newroot/dev/ttyGS0 2>&1' sh "$shell" &
+		sleep 1
+		log_msg "started USB ACM root shell ($shell)"
+	fi
+fi
+
+log_msg "starting $INIT from userdata"
+exec switch_root /newroot "$INIT"

@@ -1,0 +1,77 @@
+From 39cb62190dbbc0c69bae361d1500e4e229f4137c Mon Sep 17 00:00:00 2001
+From: aleyna <aleyna@localhost>
+Date: Tue, 22 Dec 2026 07:25:50 +0000
+Subject: [PATCH 1/2] arm64: dts: qcom: add Xiaomi Mi 6X (wayne)
+
+The Xiaomi Mi 6X shares its board design with the Mi A2 (jasmine), so
+reuse the jasmine device tree and override the model-specific bits:
+the machine compatible and model strings, the 3010 mAh battery capacity,
+the sound card model name and the second 3.3V WCN3990 supply rail.
+
+Signed-off-by: aleyna <aleyna@localhost>
+---
+ .../devicetree/bindings/arm/qcom.yaml         |  1 +
+ arch/arm64/boot/dts/qcom/Makefile             |  1 +
+ .../boot/dts/qcom/sdm660-xiaomi-wayne.dts     | 26 +++++++++++++++++++
+ 3 files changed, 28 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/qcom/sdm660-xiaomi-wayne.dts
+
+diff --git a/Documentation/devicetree/bindings/arm/qcom.yaml b/Documentation/devicetree/bindings/arm/qcom.yaml
+index 0af0a8da9..06bf3447e 100644
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml
++++ b/Documentation/devicetree/bindings/arm/qcom.yaml
+@@ -992,6 +992,7 @@ properties:
+               - xiaomi,lavender-shenchao
+               - xiaomi,lavender-tianma
+               - xiaomi,platina
++              - xiaomi,wayne
+               - bbry,athena-boe
+               - bbry,athena-syna
+               - vsmart,active1
+diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+index 2989be10b..8e53a5295 100644
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -368,6 +368,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= sdm660-xiaomi-lavender-tianma.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm660-xiaomi-lavender-boe.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm660-xiaomi-lavender-shenchao.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm660-xiaomi-platina.dtb
++dtb-$(CONFIG_ARCH_QCOM)	+= sdm660-xiaomi-wayne.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm670-google-bonito-tianma.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm670-google-sargo.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= sdm845-db845c.dtb
+diff --git a/arch/arm64/boot/dts/qcom/sdm660-xiaomi-wayne.dts b/arch/arm64/boot/dts/qcom/sdm660-xiaomi-wayne.dts
+new file mode 100644
+index 000000000..b83e0df77
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/sdm660-xiaomi-wayne.dts
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR BSD-3-Clause)
++/*
++ * Xiaomi Mi 6X (wayne)
++ *
++ * The Mi 6X shares its board design with the Mi A2 (jasmine), so this
++ * device tree only describes the differences between the two models.
++ */
++
++#include "sdm660-xiaomi-jasmine.dts"
++
++/ {
++	model = "Xiaomi Mi 6X";
++	compatible = "xiaomi,wayne", "qcom,sdm660";
++};
++
++&battery {
++	charge-full-design-microamp-hours = <3010000>;
++};
++
++&sound {
++	model = "Xiaomi Mi 6X";
++};
++
++&wifi {
++	vdd-3.3-ch1-supply = <&vreg_l19a_3p3>;
++};
+-- 
+2.53.0
+

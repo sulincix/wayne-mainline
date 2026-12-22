@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: aleyna <aleyna@localhost>
+Date: Tue, 22 Dec 2026 15:30:00 +0000
+Subject: [PATCH] Bluetooth: hci_qca: keep WCN3990 set up across HCI open/close
+
+On wayne the WCN3990 supplies are shared with Wi-Fi.  The power-off pulse
+does not reliably reset the controller, so the second qca_setup() triggered
+when userspace sets the public address times out while downloading the TLV
+patch.  Do not mark WCN3990 setup non-persistent or power it off from
+hdev->shutdown; the controller is set up once and stays running while the
+port is open.
+
+Signed-off-by: aleyna <aleyna@localhost>
+---
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -2591,7 +2591,14 @@
+ 
+ 	hdev = qcadev->serdev_hu.hdev;
+ 
+-	if (power_ctrl_enabled) {
++	/*
++	 * On WCN3990 boards whose supplies are shared with Wi-Fi, the
++	 * power-off pulse does not reliably reset the controller.  Running
++	 * qca_setup() a second time when userspace sets the public address
++	 * then times out while downloading the TLV patch.  Set the
++	 * controller up once and keep it running while the port is open.
++	 */
++	if (power_ctrl_enabled && qcadev->btsoc_type != QCA_WCN3990) {
+ 		hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+ 		hdev->shutdown = qca_hci_shutdown;
+ 	}

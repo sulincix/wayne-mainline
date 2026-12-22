@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: aleyna <aleyna@localhost>
+Date: Tue, 22 Dec 2026 14:30:00 +0000
+Subject: [PATCH] arm64: wayne: display/GPU bring-up fixes
+
+- wayne_defconfig: enlarge CMA to 128 MiB, build DRM/MSM DPU/DSI and
+  the NT36672A panel into the kernel, disable simpledrm/logo/simplefb
+  handover, and resolve DRM_MSM's AOSS_QMP/LLCC/OCMEM dependencies.
+- wayne DTS: drop the inherited simple-framebuffer/reserved memory and
+  the unused TE/mdp_vsync pinctrl from the video-mode panel.
+- panel-novatek-nt36672a: use a jasmine-specific deinit that only
+  clears LPM so the generic unprepare sends off/sleep once in HS mode.
+
+Signed-off-by: aleyna <aleyna@localhost>
+---
+--- a/arch/arm64/configs/wayne_defconfig
++++ b/arch/arm64/configs/wayne_defconfig
+@@ -529,7 +529,10 @@
+ CONFIG_DRM_PANIC_SCREEN="kmsg"
+ CONFIG_DRM_FBDEV_OVERALLOC=200
+ CONFIG_DRM_GUD=m
+-CONFIG_DRM_MSM=m
++CONFIG_DRM_MSM=y
++CONFIG_DRM_MSM_DPU=y
++CONFIG_DRM_MSM_DSI=y
++CONFIG_DRM_MSM_DSI_14NM_PHY=y
+ # CONFIG_DRM_MSM_MDP4 is not set
+ # CONFIG_DRM_MSM_HDMI is not set
+ CONFIG_DRM_PANEL_BOE_BV045FHM_L00=m
+@@ -538,14 +541,14 @@
+ CONFIG_DRM_PANEL_FT8716U=m
+ CONFIG_DRM_PANEL_DSI_CM=y
+ CONFIG_DRM_PANEL_JDI_R63452=m
+-CONFIG_DRM_PANEL_NOVATEK_NT36672A=m
++CONFIG_DRM_PANEL_NOVATEK_NT36672A=y
+ CONFIG_DRM_PANEL_NOVATEK_NT51021=m
+ CONFIG_DRM_PANEL_SAMSUNG_AMS601NT12=m
+-CONFIG_DRM_PANEL_SIMPLE=y
++# CONFIG_DRM_PANEL_SIMPLE is not set
+ CONFIG_DRM_PANEL_SYNAPTICS_TD4310=m
+ CONFIG_DRM_PANEL_TRULY_TD4322=m
+ CONFIG_DRM_EFIDRM=m
+-CONFIG_DRM_SIMPLEDRM=y
++# CONFIG_DRM_SIMPLEDRM is not set
+ CONFIG_DRM_UDL=m
+ CONFIG_FB=y
+ CONFIG_LCD_CLASS_DEVICE=m
+@@ -555,9 +558,7 @@
+ CONFIG_BACKLIGHT_LP855X=y
+ CONFIG_FRAMEBUFFER_CONSOLE_ROTATION=y
+ CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER=y
+-CONFIG_LOGO=y
+-CONFIG_LOGO_LINUX_MONO=y
+-CONFIG_LOGO_LINUX_VGA16=y
++# CONFIG_LOGO is not set
+ CONFIG_DRM_ACCEL=y
+ CONFIG_SOUND=m
+ CONFIG_SND=m
+@@ -820,7 +821,9 @@
+ CONFIG_RPMSG_QCOM_SMD=y
+ CONFIG_SOUNDWIRE=m
+ CONFIG_SOUNDWIRE_QCOM=m
+-CONFIG_QCOM_AOSS_QMP=m
++# CONFIG_QCOM_AOSS_QMP is not set
++# CONFIG_QCOM_LLCC is not set
++# CONFIG_QCOM_OCMEM is not set
+ CONFIG_QCOM_GENI_SE=m
+ CONFIG_QCOM_RAMP_CTRL=m
+ CONFIG_QCOM_RPM_MASTER_STATS=m
+@@ -974,7 +977,7 @@
+ CONFIG_CRYPTO_AES_ARM64_CE_CCM=y
+ CONFIG_PKCS8_PRIVATE_KEY_PARSER=m
+ CONFIG_DMA_CMA=y
+-CONFIG_CMA_SIZE_MBYTES=32
++CONFIG_CMA_SIZE_MBYTES=128
+ CONFIG_PRINTK_TIME=y
+ CONFIG_DYNAMIC_DEBUG=y
+ CONFIG_DEBUG_KERNEL=y
+--- a/arch/arm64/boot/dts/qcom/sdm660-xiaomi-wayne.dts
++++ b/arch/arm64/boot/dts/qcom/sdm660-xiaomi-wayne.dts
+@@ -8,6 +8,9 @@
+ 
+ #include "sdm660-xiaomi-jasmine.dts"
+ 
++/delete-node/ &framebuffer0;
++/delete-node/ &framebuffer_mem;
++
+ / {
+ 	model = "Xiaomi Mi 6X";
+ 	compatible = "xiaomi,wayne", "qcom,sdm660";
+@@ -21,6 +24,10 @@
+ 	model = "Xiaomi Mi 6X";
+ };
+ 
++&panel {
++	pinctrl-0 = <&panel_reset_n>;
++};
++
+ &wifi {
+ 	vdd-3.3-ch1-supply = <&vreg_l19a_3p3>;
+ };
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36672a.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36672a.c
+@@ -445,6 +445,11 @@
+ 	mipi_dsi_msleep(dsi_ctx, 120);
+ }
+ 
++static void tianma_jasmine_deinit_cmds(struct mipi_dsi_multi_context *dsi_ctx)
++{
++	dsi_ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++}
++
+ static void tianma_jasmine_init_cmds(struct mipi_dsi_multi_context *dsi_ctx)
+ {
+ 	dsi_ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+@@ -858,8 +863,7 @@
+ 	.lanes = 4,
+ 	//.reset_gpio_flags = GPIOD_OUT_HIGH,
+ 	.send_init_cmds = tianma_jasmine_init_cmds,
+-	/* jasmine panel uses the same deinit sequence as lavender/tulip */
+-	.send_deinit_cmds = lavender_tulip_deinit_cmds,
++	.send_deinit_cmds = tianma_jasmine_deinit_cmds,
+ };
+ 
+ static const struct drm_display_mode txd_x00td_mode = {
