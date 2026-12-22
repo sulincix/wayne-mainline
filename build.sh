@@ -19,7 +19,7 @@ IMAGE_GZ_DTB="$BUILD/Image.gz-dtb"
 KERNEL_BRANCH="sdm660-7.4-rc7"
 KERNEL_COMMIT="3bdf8f28c8d83fa58b0e2bab34a23e0b481da37f"
 KERNEL_GIT="https://github.com/sdm660-mainline/linux.git"
-CMDLINE="console=ttyMSM0,115200n8 console=tty0 cpuidle.off=1"
+CMDLINE="console=ttyMSM0,115200n8 console=tty0 cpuidle.off=1 consoleblank=0"
 
 ALPINE_VERSION="${ALPINE_VERSION:-3.25.1}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.25}"
@@ -30,6 +30,7 @@ APK_STATIC_VERSION="${APK_STATIC_VERSION:-3.0.14-r0}"
 APK_STATIC_URL="https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/main/x86_64/apk-tools-static-${APK_STATIC_VERSION}.apk"
 APK_STATIC_TAR="$WORK/downloads/apk-tools-static-${APK_STATIC_VERSION}-x86_64.apk"
 APK_STATIC_SHA256="${APK_STATIC_SHA256:-f5c79815ca3c559d4d10aa242282a59922f6c641a90006ecd9e1ae1593451db7}"
+PMOS_REPO="${PMOS_REPO:-http://mirror.nura.eco/postmarketos/v26.12}"
 
 VENDOR_SIZE_MB="${VENDOR_SIZE_MB:-512}"
 FIRMWARE_DIR="${FIRMWARE_DIR:-$ROOT/firmware}"
@@ -160,7 +161,7 @@ prepare_initramfs() {
 	mkdir -p "$INITRAMFS_DIR"
 	tar -xzf "$ALPINE_TAR" -C "$INITRAMFS_DIR"
 	test -x "$INITRAMFS_DIR/bin/busybox"
-	echo "==> Installing busybox and e2fsprogs into initramfs with apk"
+	echo "==> Installing initramfs packages with apk"
 	rm -rf "$WORK/apk-static"
 	mkdir -p "$WORK/apk-static"
 	tar -xzf "$APK_STATIC_TAR" -C "$WORK/apk-static" 2>/dev/null
@@ -168,10 +169,21 @@ prepare_initramfs() {
 		echo "error: apk.static not found in $APK_STATIC_TAR" >&2
 		exit 1
 	fi
+	mkdir -p "$INITRAMFS_DIR/etc/apk/keys"
+	install -m 0644 "$ROOT/keys/build.postmarketos.org.rsa.pub" \
+		"$INITRAMFS_DIR/etc/apk/keys/"
+	if ! grep -qF "$PMOS_REPO" "$INITRAMFS_DIR/etc/apk/repositories"; then
+		printf '%s\n' "$PMOS_REPO" >> "$INITRAMFS_DIR/etc/apk/repositories"
+	fi
 	"$WORK/apk-static/sbin/apk.static" --root "$INITRAMFS_DIR" --arch aarch64 \
-		--no-cache --no-scripts add busybox e2fsprogs e2fsprogs-extra
+		--no-cache --no-scripts add busybox e2fsprogs e2fsprogs-extra \
+		rmtfs tqftpserv qcom-diag bluez-btmgmt
 	test -x "$INITRAMFS_DIR/usr/sbin/resize2fs"
 	test -x "$INITRAMFS_DIR/sbin/e2fsck"
+	test -x "$INITRAMFS_DIR/usr/bin/rmtfs"
+	test -x "$INITRAMFS_DIR/usr/bin/tqftpserv"
+	test -x "$INITRAMFS_DIR/usr/bin/diag-router"
+	test -x "$INITRAMFS_DIR/usr/bin/btmgmt"
 	if [[ -e "$INITRAMFS_DIR/bin/bbsuid" ]]; then
 		chmod 4755 "$INITRAMFS_DIR/bin/bbsuid"
 	fi
@@ -182,6 +194,9 @@ prepare_initramfs() {
 		done
 	done
 	install -m 0755 "$ROOT/initramfs/init" "$INITRAMFS_DIR/init"
+	install -m 0755 "$ROOT/initramfs/start-radio" "$INITRAMFS_DIR/usr/bin/wayne-radio-start"
+	mkdir -p "$INITRAMFS_DIR/usr/share/wayne/audio"
+	cp -a "$ROOT/initramfs/audio/." "$INITRAMFS_DIR/usr/share/wayne/audio/"
 	( cd "$INITRAMFS_DIR" && find . -print0 |
 		cpio --null -o -H newc --owner=0:0 2>/dev/null | gzip -9 > "$INITRAMFS" )
 }

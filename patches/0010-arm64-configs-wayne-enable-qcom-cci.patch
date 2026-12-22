@@ -1,0 +1,23 @@
+From: revive
+Subject: [PATCH] arm64: configs: wayne: enable the Qualcomm CCI I2C controller
+
+The IMX376/IMX486 camera sensors and DW9763/DW9768 focus actuators sit
+on the SDM660 CCI I2C buses.  The camera driver patch enabled the sensor
+and CAMSS drivers, but CONFIG_I2C_QCOM_CCI was still unset, so the CCI
+controller never probed and no sensor was instantiated.
+
+Enable CONFIG_I2C_QCOM_CCI as a module so libcamera can discover the
+three cameras on the Mi 6X / Mi A2.
+---
+diff --git a/arch/arm64/configs/wayne_defconfig b/arch/arm64/configs/wayne_defconfig
+index 93ffced..c09d7a1 100644
+--- a/arch/arm64/configs/wayne_defconfig
++++ b/arch/arm64/configs/wayne_defconfig
+@@ -529,6 +529,7 @@ CONFIG_VIDEO_IMX376=m
+ CONFIG_VIDEO_IMX486=m
+ CONFIG_VIDEO_DW9768=m
+ CONFIG_VIDEO_QCOM_VENUS=m
++CONFIG_I2C_QCOM_CCI=m
+ CONFIG_DRM=y
+ CONFIG_DRM_PANIC=y
+ CONFIG_DRM_PANIC_SCREEN="kmsg"

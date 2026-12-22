@@ -1,2 +1,10 @@
-work
-*.img
+/work/
+/*.img
+__pycache__/
+*.pyc
+*.o
+*.orig
+*.rej
+*.swp
+*~
+.DS_Store

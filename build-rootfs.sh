@@ -16,7 +16,7 @@ PMOS_CHANNEL="${PMOS_CHANNEL:-v26.12}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.25}"
 PMOS_MIRROR="${PMOS_MIRROR:-http://mirror.nura.eco/postmarketos}"
 ALPINE_MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
-PMOS_UI="${PMOS_UI:-console}"
+PMOS_UI="${PMOS_UI:-plasma-mobile}"
 PMOS_USER="${PMOS_USER:-user}"
 PMOS_PASSWORD="${PMOS_PASSWORD:-147147}"
 PMOS_HOSTNAME="${PMOS_HOSTNAME:-postmarketos}"
@@ -79,7 +79,21 @@ EOF
 
 PACKAGES=(postmarketos-base postmarketos-base-openrc
 	postmarketos-base-ui-wifi-wpa_supplicant
-	"postmarketos-ui-${PMOS_UI}" "postmarketos-ui-${PMOS_UI}-openrc")
+	"postmarketos-ui-${PMOS_UI}" "postmarketos-ui-${PMOS_UI}-openrc"
+	bluez bluez-openrc
+	iio-sensor-proxy iio-sensor-proxy-openrc
+	modemmanager modemmanager-openrc
+	urfkill urfkill-openrc
+	polkit-elogind
+	alsa-utils pipewire-pulse
+	libcamera libcamera-ipa libcamera-tools libcamera-gstreamer
+	pipewire-spa-libcamera)
+if [[ "$PMOS_UI" == "plasma-mobile" ]]; then
+	PACKAGES+=(plasma-camera
+		postmarketos-ui-plasma-mobile-extras
+		postmarketos-ui-plasma-mobile-web
+		postmarketos-ui-plasma-mobile-extras-web)
+fi
 if [[ -n "$PMOS_EXTRA_PACKAGES" ]]; then
 	read -r -a _extra <<< "$PMOS_EXTRA_PACKAGES"
 	PACKAGES+=("${_extra[@]}")
@@ -92,6 +106,120 @@ echo "==> Installing postmarketOS ${PMOS_CHANNEL} (UI: ${PMOS_UI})"
 	--keys-dir "$ROOTFS/etc/apk/keys" --cache-dir "$APK_CACHE" \
 	add "${PACKAGES[@]}"
 chmod 0755 "$ROOTFS"
+
+# Enable the generic hardware support daemons installed above.
+for svc in elogind polkit bluetooth iio-sensor-proxy modemmanager urfkill tinydm; do
+	if [[ -x "$ROOTFS/etc/init.d/$svc" ]]; then
+		ln -sf "/etc/init.d/$svc" "$ROOTFS/etc/runlevels/default/$svc"
+	fi
+done
+
+# polkit is managed by OpenRC (and pulled in by ModemManager).  Its system
+# D-Bus activation file can start a second polkitd concurrently during boot,
+# which then exits with "Lost the name org.freedesktop.PolicyKit1"; disable
+# D-Bus activation so the OpenRC service is the single daemon instance.
+polkit_dbus="$ROOTFS/usr/share/dbus-1/system-services/org.freedesktop.PolicyKit1.service"
+if [[ -f "$polkit_dbus" ]]; then
+	mv "$polkit_dbus" "$polkit_dbus.disabled"
+fi
+
+# Minimal generic deviceinfo: this lets postmarketOS helpers such as
+# postmarketos-zram-swap run without a device-specific package.
+cat > "$ROOTFS/etc/deviceinfo" <<'EOF'
+deviceinfo_format_version="0"
+deviceinfo_name="Generic"
+deviceinfo_codename="generic"
+deviceinfo_arch="aarch64"
+EOF
+
+# /dev/fuse is needed by xdg-document-portal and other sandboxed helpers.
+if [[ -f "$ROOTFS/etc/modules" ]] && ! grep -qx 'fuse' "$ROOTFS/etc/modules"; then
+	printf 'fuse\n' >> "$ROOTFS/etc/modules"
+fi
+
+# Let graphical sessions and interactive logins reuse the OpenRC user session
+# bus at $XDG_RUNTIME_DIR/bus instead of spawning a second private bus.
+mkdir -p "$ROOTFS/etc/profile.d"
+cat > "$ROOTFS/etc/profile.d/50-openrc-user-dbus.sh" <<'EOF'
+# Use the OpenRC user session D-Bus daemon if no session bus is configured.
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+	export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+fi
+EOF
+chmod 0644 "$ROOTFS/etc/profile.d/50-openrc-user-dbus.sh"
+
+# Default to a non-suspending Plasma Mobile policy: suspend/resume and display
+# blanking are not reliable yet on bring-up targets and can leave the phone
+# apparently frozen while it is actually unreachable.  The keys below are the
+# Plasma 6 PowerDevil per-profile settings; user configuration still overrides
+# these system-wide defaults later.
+mkdir -p "$ROOTFS/etc/xdg"
+cat > "$ROOTFS/etc/xdg/powerdevilrc" <<'EOF'
+[AC][Display]
+DimDisplayWhenIdle=false
+DimDisplayIdleTimeoutSec=0
+TurnOffDisplayWhenIdle=false
+TurnOffDisplayIdleTimeoutSec=0
+
+[AC][SuspendAndShutdown]
+AutoSuspendIdleTimeoutSec=0
+
+[Battery][Display]
+DimDisplayWhenIdle=false
+DimDisplayIdleTimeoutSec=0
+TurnOffDisplayWhenIdle=false
+TurnOffDisplayIdleTimeoutSec=0
+
+[Battery][SuspendAndShutdown]
+AutoSuspendIdleTimeoutSec=0
+
+[LowBattery][Display]
+DimDisplayWhenIdle=false
+DimDisplayIdleTimeoutSec=0
+TurnOffDisplayWhenIdle=false
+TurnOffDisplayIdleTimeoutSec=0
+
+[LowBattery][SuspendAndShutdown]
+AutoSuspendIdleTimeoutSec=0
+EOF
+cat > "$ROOTFS/etc/xdg/kscreenlockerrc" <<'EOF'
+[Daemon]
+Autolock=false
+LockOnResume=false
+EOF
+
+# Keep an elogind sleep inhibitor active even when no SSH session is open.
+mkdir -p "$ROOTFS/usr/local/lib"
+cat > "$ROOTFS/usr/local/lib/inhibit-suspend" <<'EOF'
+#!/bin/sh
+exit 254
+EOF
+chmod 0755 "$ROOTFS/usr/local/lib/inhibit-suspend"
+if [[ -f "$ROOTFS/etc/sleep-inhibitor.conf" ]]; then
+	cat >> "$ROOTFS/etc/sleep-inhibitor.conf" <<'EOF'
+
+  - path: /usr/local/lib/inhibit-suspend
+    name: Suspend disabled
+    period: .1
+    what: sleep
+EOF
+fi
+mkdir -p "$ROOTFS/etc/polkit-1/rules.d"
+cat > "$ROOTFS/etc/polkit-1/rules.d/50-disable-suspend.rules" <<'EOF'
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.login1.suspend" ||
+        action.id == "org.freedesktop.login1.suspend-multiple-sessions" ||
+        action.id == "org.freedesktop.login1.hibernate" ||
+        action.id == "org.freedesktop.login1.hibernate-multiple-sessions") {
+        return polkit.Result.NO;
+    }
+});
+EOF
+mkdir -p "$ROOTFS/etc/NetworkManager/conf.d"
+cat > "$ROOTFS/etc/NetworkManager/conf.d/99-disable-wifi-powersave.conf" <<'EOF'
+[connection]
+wifi.powersave = 2
+EOF
 
 ROOT_UUID="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
 echo "==> Configuring rootfs"
@@ -122,7 +250,7 @@ fi
 
 # Add the requested user, its home directory, group memberships and sudo rule.
 if ! chroot "$ROOTFS" /bin/sh -c "id '$PMOS_USER' >/dev/null 2>&1"; then
-	chroot "$ROOTFS" /bin/sh -c "adduser -D -s /bin/ash '$PMOS_USER'"
+	chroot "$ROOTFS" /bin/sh -c "adduser -D -u 10000 -s /bin/ash '$PMOS_USER'"
 	chmod 0700 "$ROOTFS/home/$PMOS_USER"
 	for grp in wheel audio video input render netdev plugdev; do
 		chroot "$ROOTFS" /bin/sh -c \
@@ -133,6 +261,36 @@ if ! chroot "$ROOTFS" /bin/sh -c "id '$PMOS_USER' >/dev/null 2>&1"; then
 fi
 USER_UID=$(chroot "$ROOTFS" id -u "$PMOS_USER")
 USER_GID=$(chroot "$ROOTFS" id -g "$PMOS_USER")
+if [[ -f "$ROOTFS/etc/conf.d/tinydm" ]]; then
+	if grep -q '^AUTOLOGIN_UID=' "$ROOTFS/etc/conf.d/tinydm"; then
+		sed -i "s/^AUTOLOGIN_UID=.*/AUTOLOGIN_UID=${USER_UID}/" \
+			"$ROOTFS/etc/conf.d/tinydm"
+	else
+		echo "AUTOLOGIN_UID=${USER_UID}" >> "$ROOTFS/etc/conf.d/tinydm"
+	fi
+fi
+
+# Enable the per-user session services.  OpenRC's pam_openrc module starts the
+# user.<name> instance (openrc-user) on login, including tinydm autologin, and
+# imports the boot runlevel environment into the session; do not symlink
+# user.<name> into a system runlevel.  The session D-Bus daemon and PipeWire
+# stack start in the user boot runlevel so they are ready before the login
+# session continues; portals are supervised in the default runlevel.
+if [[ -d "$ROOTFS/etc/user/init.d" ]]; then
+	USER_RC="$ROOTFS/home/$PMOS_USER/.config/rc/runlevels"
+	mkdir -p "$USER_RC/boot" "$USER_RC/default"
+	for svc in dbus pipewire wireplumber pipewire-pulse; do
+		if [[ -x "$ROOTFS/etc/user/init.d/$svc" ]]; then
+			ln -sf "/etc/user/init.d/$svc" "$USER_RC/boot/$svc"
+		fi
+	done
+	for svc in xdg-desktop-portal xdg-document-portal xdg-permission-store; do
+		if [[ -x "$ROOTFS/etc/user/init.d/$svc" ]]; then
+			ln -sf "/etc/user/init.d/$svc" "$USER_RC/default/$svc"
+		fi
+	done
+	chown -hR "$USER_UID:$USER_GID" "$ROOTFS/home/$PMOS_USER/.config"
+fi
 if [[ -x "$ROOTFS/usr/bin/sudo" ]]; then
 	mkdir -p "$ROOTFS/etc/sudoers.d"
 	echo "$PMOS_USER ALL=(ALL:ALL) ALL" > "$ROOTFS/etc/sudoers.d/90-pmos"

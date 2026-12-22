@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: aleyna <aleyna@localhost>
+Date: Tue, 22 Dec 2026 16:00:00 +0000
+Subject: [PATCH] ASoC: codecs: msm8916-wcd-digital: retry mclk enable after ADSP boot
+
+On SDM660 the ADSP audio protection domain can be reported up slightly
+before the AFE service is ready to accept clock commands.  The first
+LPASS_CLK_ID_INT_MCLK_0 enable then fails with -EINVAL and the codec
+probe fails permanently, leaving the user without a sound card.
+
+Retry the mclk enable briefly when the AFE returns -EINVAL so the probe
+survives the race and the sound card registers once the AFE service is
+ready.
+
+Signed-off-by: aleyna <aleyna@localhost>
+---
+--- a/sound/soc/codecs/msm8916-wcd-digital.c
++++ b/sound/soc/codecs/msm8916-wcd-digital.c
+@@ -1169,7 +1169,7 @@ static int msm8916_wcd_digital_probe(struct platform_device *pdev)
+ 	struct device *dev = &pdev->dev;
+ 	void __iomem *base;
+ 	struct regmap *digital_map;
+-	int ret;
++	int ret, i;
+ 
+ 	priv = devm_kzalloc_obj(dev, *priv);
+ 	if (!priv)
+@@ -1195,7 +1195,20 @@ static int msm8916_wcd_digital_probe(struct platform_device *pdev)
+ 		return ret;
+ 	}
+ 
+-	ret = clk_prepare_enable(priv->mclk);
++	/*
++	 * On SDM660 the ADSP audio protection domain can be reported up
++	 * slightly before the AFE service is ready to accept clock
++	 * commands.  The first mclk enable then fails with -EINVAL; retry
++	 * briefly instead of failing the codec probe permanently.
++	 */
++	for (i = 0; i < 50; i++) {
++		ret = clk_prepare_enable(priv->mclk);
++		if (!ret)
++			break;
++		if (ret != -EINVAL)
++			break;
++		msleep(20);
++	}
+ 	if (ret < 0) {
+ 		dev_err(dev, "failed to enable mclk %d\n", ret);
+ 		goto err_clk;

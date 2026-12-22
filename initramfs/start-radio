@@ -1,0 +1,57 @@
+#!/bin/sh
+# Started inside the new root by the initramfs before switch_root.
+# Runs the radio helper daemons installed by apk into the Alpine initramfs
+# (copied to /var/lib/wayne-radio at boot), brings up MSS for ath10k/WCN3990
+# and programs the persistent Bluetooth address once rootfs udev creates hci0.
+L=/var/lib/wayne-radio/lib
+B=/var/lib/wayne-radio/bin
+BT_MAC="$1"
+run() { "$L/ld-musl-aarch64.so.1" --library-path "$L" "$@"; }
+klog() { echo "wayne-radio: $*" > /dev/kmsg 2>/dev/null || true; }
+mkdir -p /var/lib/tqftpserv
+
+i=0
+while [ ! -e /dev/qcom_rmtfs_mem0 ] && [ ! -e /dev/qcom_rmtfs_mem1 ] && [ "$i" -lt 50 ]; do
+	sleep 0.1
+	i=$((i + 1))
+done
+
+run "$B/diag-router" >/dev/null 2>&1 &
+run "$B/tqftpserv" >/dev/null 2>&1 &
+run "$B/rmtfs" -P -r >/dev/null 2>&1 &
+sleep 1
+
+i=0
+while [ ! -e /sys/class/remoteproc/remoteproc0/state ] && [ "$i" -lt 100 ]; do
+	sleep 0.1
+	i=$((i + 1))
+done
+if [ -e /sys/class/remoteproc/remoteproc0/state ] &&
+	[ "$(cat /sys/class/remoteproc/remoteproc0/state)" != running ]; then
+	echo start > /sys/class/remoteproc/remoteproc0/state
+fi
+
+if [ -n "$BT_MAC" ]; then
+	i=0
+	while [ ! -e /sys/class/bluetooth/hci0 ] && [ "$i" -lt 150 ]; do
+		sleep 0.2
+		i=$((i + 1))
+	done
+	if [ -e /sys/class/bluetooth/hci0 ]; then
+		i=0
+		while [ "$i" -lt 50 ]; do
+			if run "$B/btmgmt" public-addr "$BT_MAC" \
+				</dev/null >/dev/null 2>&1; then
+				klog "set hci0 MAC to $BT_MAC"
+				break
+			fi
+			sleep 0.2
+			i=$((i + 1))
+		done
+		[ "$i" -lt 50 ] || klog "failed to set hci0 MAC to $BT_MAC"
+	else
+		klog "hci0 did not appear; skipping Bluetooth MAC"
+	fi
+fi
+
+wait

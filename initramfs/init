@@ -6,7 +6,11 @@
 export PATH=/sbin:/usr/sbin:/bin:/usr/bin
 
 log_msg() {
-	echo "wayne-initramfs: $*" > /dev/kmsg 2>/dev/null || true
+	if [ -w /dev/kmsg ]; then
+		echo "wayne-initramfs: $*" > /dev/kmsg 2>/dev/null || true
+	elif [ -w /newroot/dev/kmsg ]; then
+		echo "wayne-initramfs: $*" > /newroot/dev/kmsg 2>/dev/null || true
+	fi
 }
 
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
@@ -19,6 +23,20 @@ if [ -w /proc/sys/kernel/hotplug ]; then
 	echo /sbin/mdev > /proc/sys/kernel/hotplug
 fi
 mdev -s 2>/dev/null
+
+mkdir -p /dev/disk/by-partlabel
+for uevent in /sys/class/block/*/uevent; do
+	[ -f "$uevent" ] || continue
+	partname=""
+	devname=""
+	while IFS='=' read -r key val; do
+		[ "$key" = "PARTNAME" ] && partname="$val"
+		[ "$key" = "DEVNAME" ] && devname="$val"
+	done < "$uevent"
+	if [ -n "$partname" ] && [ -n "$devname" ]; then
+		ln -sf "../../$devname" "/dev/disk/by-partlabel/$partname"
+	fi
+done
 
 setup_usb_acm() {
 	mkdir -p /sys/kernel/config 2>/dev/null || true
@@ -88,6 +106,78 @@ find_part() {
 	return 1
 }
 
+# Persist stores Qualcomm's Bluetooth MAC as little-endian bytes while the
+# WLAN MAC file is already in network order.
+read_mac_reversed() {
+	file="$1"
+	skip="${2:-0}"
+	set -- $(/bin/busybox od -An -tu1 -j "$skip" -N6 "$file" 2>/dev/null)
+	[ "$#" -eq 6 ] || return 1
+	[ "$1" -ne 0 ] || return 1
+	printf '%02X:%02X:%02X:%02X:%02X:%02X' "$6" "$5" "$4" "$3" "$2" "$1"
+}
+
+read_mac_direct() {
+	file="$1"
+	set -- $(/bin/busybox od -An -tu1 -N6 "$file" 2>/dev/null)
+	[ "$#" -eq 6 ] || return 1
+	[ "$1" -ne 0 ] || return 1
+	printf '%02X:%02X:%02X:%02X:%02X:%02X' "$1" "$2" "$3" "$4" "$5" "$6"
+}
+
+setup_gpu_env() {
+	# Freedreno A5xx (Adreno 512) rendering workaround.  Keep it in the
+	# rootfs-independent initramfs so the generic rootfs does not have to
+	# carry device-specific GPU settings; user environment can still override.
+	mkdir -p /newroot/etc/profile.d \
+		/newroot/etc/tinydm.d/env-wayland.d
+	cat > /newroot/etc/profile.d/90-freedreno-wayne.sh <<'EOF'
+export FD_MESA_DEBUG="${FD_MESA_DEBUG:-noblit,inorder,gmem}"
+EOF
+	cat > /newroot/etc/tinydm.d/env-wayland.d/50-freedreno-wayne.sh <<'EOF'
+export FD_MESA_DEBUG="${FD_MESA_DEBUG:-noblit,inorder,gmem}"
+EOF
+	chmod 0644 /newroot/etc/profile.d/90-freedreno-wayne.sh \
+		/newroot/etc/tinydm.d/env-wayland.d/50-freedreno-wayne.sh \
+		2>/dev/null || true
+	if [ -f /newroot/etc/environment ]; then
+		if ! grep -q '^FD_MESA_DEBUG=' /newroot/etc/environment 2>/dev/null; then
+			printf '%s\n' 'FD_MESA_DEBUG=noblit,inorder,gmem' \
+				>> /newroot/etc/environment
+		fi
+	else
+		printf '%s\n' 'FD_MESA_DEBUG=noblit,inorder,gmem' \
+			> /newroot/etc/environment
+	fi
+	log_msg "configured Freedreno GPU workaround in rootfs environment"
+}
+
+setup_audio_config() {
+	# SDM660 sound card (snd-sm8250 machine driver, TAS2557 speaker amp and
+	# PM660L codec).  These are device/SoC specific userspace configs, so the
+	# generic rootfs does not carry them; the initramfs installs them every
+	# boot without overriding user configuration in /etc or $HOME.
+	if [ -d /usr/share/wayne/audio/ucm2 ]; then
+		mkdir -p /newroot/usr/share/alsa/ucm2/conf.d/sdm660 \
+			/newroot/usr/share/alsa/ucm2/Xiaomi/jasmine
+		cp /usr/share/wayne/audio/ucm2/conf.d/sdm660/sdm660.conf \
+			/newroot/usr/share/alsa/ucm2/conf.d/sdm660/sdm660.conf
+		cp /usr/share/wayne/audio/ucm2/Xiaomi/jasmine/HiFi.conf \
+			/newroot/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf
+	fi
+	if [ -d /usr/share/wayne/audio/wireplumber ]; then
+		mkdir -p /newroot/usr/share/wireplumber/wireplumber.conf.d
+		cp /usr/share/wayne/audio/wireplumber/51-sdm660-speaker-s16.conf \
+			/newroot/usr/share/wireplumber/wireplumber.conf.d/51-sdm660-speaker-s16.conf
+	fi
+	chmod 0644 \
+		/newroot/usr/share/alsa/ucm2/conf.d/sdm660/sdm660.conf \
+		/newroot/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf \
+		/newroot/usr/share/wireplumber/wireplumber.conf.d/51-sdm660-speaker-s16.conf \
+		2>/dev/null || true
+	log_msg "configured SDM660 ALSA UCM and WirePlumber audio profile"
+}
+
 VENDOR_DEV=$(find_part vendor || true)
 if [ -n "$VENDOR_DEV" ]; then
 	mkdir -p /vendor
@@ -115,13 +205,35 @@ else
 fi
 
 for mod in msm panel-novatek-nt36672a novatek-nvt-ts \
-	dwc3-qcom phy-qcom-qusb2 qcom-q6v5-mss ath10k_snoc; do
+	dwc3-qcom phy-qcom-qusb2 qcom-q6v5-mss ath10k_snoc \
+	rmtfs_mem qcom_pd_mapper qrtr-smd; do
 	if modprobe "$mod" 2>/dev/null; then
 		log_msg "loaded module $mod"
 	else
 		log_msg "module $mod not loaded"
 	fi
 done
+
+BT_MAC=""
+WLAN_MAC=""
+PERSIST_DEV=$(find_part persist || true)
+if [ -n "$PERSIST_DEV" ]; then
+	mkdir -p /persist
+	if mount -t ext4 -o ro "$PERSIST_DEV" /persist 2>/dev/null ||
+	   mount -t auto -o ro "$PERSIST_DEV" /persist 2>/dev/null; then
+		BT_MAC=$(read_mac_reversed /persist/wlan_bt/bt.mac || true)
+		if [ -z "$BT_MAC" ]; then
+			BT_MAC=$(read_mac_reversed /persist/bluetooth/.bt_nv.bin 3 || true)
+		fi
+		WLAN_MAC=$(read_mac_direct /persist/wlan_bt/wlan.mac || true)
+		umount /persist 2>/dev/null || true
+		log_msg "persist MACs: BT=${BT_MAC:-none} WLAN=${WLAN_MAC:-none}"
+	else
+		log_msg "failed to mount persist ($PERSIST_DEV)"
+	fi
+else
+	log_msg "persist partition not found"
+fi
 
 ROOT_DEV=$(find_part userdata || true)
 if [ -z "$ROOT_DEV" ]; then
@@ -181,6 +293,9 @@ if [ -n "$VENDOR_DEV" ] && [ -d /vendor ]; then
 	fi
 fi
 
+setup_gpu_env
+setup_audio_config
+
 INIT=""
 for cand in /sbin/init /usr/lib/systemd/systemd /bin/init; do
 	if [ -x "/newroot${cand}" ]; then
@@ -196,6 +311,51 @@ mkdir -p /newroot/proc /newroot/sys /newroot/dev
 mount --move /proc /newroot/proc 2>/dev/null || true
 mount --move /sys /newroot/sys 2>/dev/null || true
 mount --move /dev /newroot/dev 2>/dev/null || true
+
+if [ -x /usr/bin/wayne-radio-start ]; then
+	R=/newroot/var/lib/wayne-radio
+	mkdir -p "$R/bin" "$R/lib"
+	cp /usr/bin/rmtfs /usr/bin/tqftpserv /usr/bin/diag-router "$R/bin/" 2>/dev/null
+	cp /usr/bin/btmgmt "$R/bin/" 2>/dev/null
+	cp /usr/bin/wayne-radio-start "$R/start-radio" 2>/dev/null
+	for f in /lib/ld-musl-aarch64.so.1 /usr/lib/ld-musl-aarch64.so.1; do
+		[ -f "$f" ] && { cat "$f" > "$R/lib/ld-musl-aarch64.so.1"; break; }
+	done
+	ln -sf ld-musl-aarch64.so.1 "$R/lib/libc.musl-aarch64.so.1"
+	for lib in libqrtr.so.1 libudev.so.1 libzstd.so.1 \
+		libglib-2.0.so.0 libintl.so.8 libpcre2-8.so.0 libreadline.so.8 \
+		libncursesw.so.6 libtinfo.so.6 libgcc_s.so.1 libz.so.1; do
+		for d in /lib /usr/lib; do
+			[ -e "$d/$lib" ] && { cat "$d/$lib" > "$R/lib/$lib"; break; }
+		done
+	done
+	chmod 0755 "$R/start-radio" "$R/bin/"* "$R/lib/ld-musl-aarch64.so.1"
+	setsid chroot /newroot /bin/sh /var/lib/wayne-radio/start-radio "$BT_MAC" \
+		</newroot/dev/null >/newroot/dev/null 2>&1 &
+fi
+
+if [ -n "$WLAN_MAC" ]; then
+	i=0
+	while [ ! -e /newroot/sys/class/net/wlan0 ] && [ "$i" -lt 150 ]; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	if [ -e /newroot/sys/class/net/wlan0 ]; then
+		i=0
+		while [ "$i" -lt 20 ]; do
+			if /bin/busybox ip link set dev wlan0 down 2>/dev/null &&
+			   /bin/busybox ip link set dev wlan0 address "$WLAN_MAC" 2>/dev/null; then
+				log_msg "set wlan0 MAC to $WLAN_MAC"
+				break
+			fi
+			sleep 0.2
+			i=$((i + 1))
+		done
+		[ "$i" -lt 20 ] || log_msg "failed to set wlan0 MAC"
+	else
+		log_msg "wlan0 did not appear; skipping WLAN MAC"
+	fi
+fi
 
 if [ -c /newroot/dev/ttyGS0 ]; then
 	shell=""
