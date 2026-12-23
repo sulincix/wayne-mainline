@@ -24,7 +24,7 @@ only model-specific differences.
 | `rootfs-templates/` | Templates rendered by `build-rootfs.sh` (`hosts`, `fstab`) |
 | `keys/` | postmarketOS repository public key used by `build-rootfs.sh` |
 | `initramfs/init` | Minimal initramfs entrypoint; loads ordered scripts from `initramfs/lib/` and `initramfs/parts/` |
-| `initramfs/rootfs/` | Device rootfs overlay (Freedreno env, SDM660 ALSA UCM, WirePlumber config) copied into `/newroot` at boot |
+| `initramfs/rootfs/` | Device rootfs overlay (Freedreno env, SDM660 ALSA UCM, WirePlumber config) copied into `/newroot` once on first boot |
 | `mkbootimg.py` | Standalone Android boot image v0 writer/verifier (called by `build.sh`) |
 | `patches/` | Wayne DTS/config/display/Bluetooth patches |
 | `firmware/` | Device firmware (WCN3990, QCA, Adreno, Venus, WLAN config, sensor registry) embedded into `vendor.img` |
@@ -238,11 +238,12 @@ Initramfs `/init` flow (`initramfs/init`):
    `/var/lib/wayne-radio` in the new root, starts `start-radio` chrooted to
    run them and bring up MSS so `ath10k`/WLAN works without rootfs services,
    waits for `wlan0` and programs its persist MAC before rootfs services
-   start, installs the initramfs rootfs overlay (the Freedreno Adreno 512
-   workaround `FD_MESA_DEBUG=noblit,inorder,gmem` in
+   start, installs the initramfs rootfs overlay on first boot only (the
+   Freedreno Adreno 512 workaround `FD_MESA_DEBUG=noblit,inorder,gmem` in
    `/etc/profile.d/90-freedreno-wayne.sh`, which is also sourced by
    `tinydm-run-session` through `/etc/profile`, and the SDM660 ALSA UCM and
-   WirePlumber configs), then runs `switch_root /newroot /sbin/init` (with
+   WirePlumber configs; `/etc/wayne-rootfs-overlay.done` marks completion),
+   then runs `switch_root /newroot /sbin/init` (with
    `/usr/lib/systemd/systemd` and `/bin/init` as fallbacks). `start-radio`
    also waits for rootfs udev to create `hci0` and sets its persistent
    Bluetooth MAC through `btmgmt`.

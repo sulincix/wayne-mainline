@@ -16,7 +16,7 @@ index 8993df9..bed3371 100644
 +*~
 +.DS_Store
 diff --git a/README.md b/README.md
-index aec36a7..4d7f3a7 100644
+index aec36a7..c466321 100644
 --- a/README.md
 +++ b/README.md
 @@ -5,10 +5,13 @@ Snapdragon 660). The Mi 6X shares its board design with the Xiaomi Mi A2
@@ -47,7 +47,7 @@ index aec36a7..4d7f3a7 100644
  | `keys/` | postmarketOS repository public key used by `build-rootfs.sh` |
 -| `initramfs/init` | Initramfs init script (vendor mount, module loading, userdata handoff) |
 +| `initramfs/init` | Minimal initramfs entrypoint; loads ordered scripts from `initramfs/lib/` and `initramfs/parts/` |
-+| `initramfs/rootfs/` | Device rootfs overlay (Freedreno env, SDM660 ALSA UCM, WirePlumber config) copied into `/newroot` at boot |
++| `initramfs/rootfs/` | Device rootfs overlay (Freedreno env, SDM660 ALSA UCM, WirePlumber config) copied into `/newroot` once on first boot |
  | `mkbootimg.py` | Standalone Android boot image v0 writer/verifier (called by `build.sh`) |
  | `patches/` | Wayne DTS/config/display/Bluetooth patches |
  | `firmware/` | Device firmware (WCN3990, QCA, Adreno, Venus, WLAN config, sensor registry) embedded into `vendor.img` |
@@ -167,7 +167,7 @@ index aec36a7..4d7f3a7 100644
  3. Loads essential modules with BusyBox `modprobe` (`msm`,
     `panel-novatek-nt36672a`, `novatek-nvt-ts`, USB and remoteproc drivers
     when present).
-@@ -166,8 +233,19 @@ Initramfs `/init` flow (`initramfs/init`):
+@@ -166,8 +233,20 @@ Initramfs `/init` flow (`initramfs/init`):
     `/newroot` (falling back to read-only/auto), moves the `/vendor` mount to
     `/newroot/vendor`, bind-mounts `vendor` modules/firmware into
     `/newroot/lib/modules` and `/newroot/lib/firmware`, moves `/proc`, `/sys`
@@ -178,18 +178,19 @@ index aec36a7..4d7f3a7 100644
 +   `/var/lib/wayne-radio` in the new root, starts `start-radio` chrooted to
 +   run them and bring up MSS so `ath10k`/WLAN works without rootfs services,
 +   waits for `wlan0` and programs its persist MAC before rootfs services
-+   start, installs the initramfs rootfs overlay (the Freedreno Adreno 512
-+   workaround `FD_MESA_DEBUG=noblit,inorder,gmem` in
++   start, installs the initramfs rootfs overlay on first boot only (the
++   Freedreno Adreno 512 workaround `FD_MESA_DEBUG=noblit,inorder,gmem` in
 +   `/etc/profile.d/90-freedreno-wayne.sh`, which is also sourced by
 +   `tinydm-run-session` through `/etc/profile`, and the SDM660 ALSA UCM and
-+   WirePlumber configs), then runs `switch_root /newroot /sbin/init` (with
++   WirePlumber configs; `/etc/wayne-rootfs-overlay.done` marks completion),
++   then runs `switch_root /newroot /sbin/init` (with
 +   `/usr/lib/systemd/systemd` and `/bin/init` as fallbacks). `start-radio`
 +   also waits for rootfs udev to create `hci0` and sets its persistent
 +   Bluetooth MAC through `btmgmt`.
  5. On any failure (missing `vendor`, missing/unmountable `userdata`, no init
     found) it prints a diagnostic and opens a rescue shell on `/dev/console`
     (display `tty0` / serial `ttyMSM0`), plus a passwordless root shell on
-@@ -177,13 +255,14 @@ Initramfs `/init` flow (`initramfs/init`):
+@@ -177,13 +256,14 @@ Initramfs `/init` flow (`initramfs/init`):
  
  - Ext4 filesystem labelled `vendor`; minimum size is 512 MiB
    (`VENDOR_SIZE_MB`) or larger if the content requires it.
@@ -206,7 +207,7 @@ index aec36a7..4d7f3a7 100644
  
  **Device management (`devd`) recommendation:** the initramfs uses kernel
  `devtmpfs` plus BusyBox `mdev` rather than a custom `devd` or udev. It is
-@@ -208,7 +287,10 @@ Partition discovery is done independently by scanning `/sys` for
+@@ -208,7 +288,10 @@ Partition discovery is done independently by scanning `/sys` for
    `fastboot flash userdata userdata.img` (this erases existing user data).
    The initramfs mounts `userdata`, grows the filesystem, and starts its init
    (OpenRC `/sbin/init` for the postmarketOS image); otherwise it drops to the
@@ -218,7 +219,7 @@ index aec36a7..4d7f3a7 100644
  - The initramfs loads modules from `vendor.img`; the root filesystem can use
    the same modules through `/lib/modules` after `switch_root`.
  
-@@ -223,30 +305,37 @@ Partition discovery is done independently by scanning `/sys` for
+@@ -223,30 +306,37 @@ Partition discovery is done independently by scanning `/sys` for
  | USB | DWC3 + QUSB2 PHY | Peripheral mode |
  | Display | Tianma `tl060fvxs16-00` + Novatek NT36672A | 1080x2160, WLED backlight |
  | Touch | Novatek NT36672A (`novatek,nt36672a-ts`) | Panel follower |
@@ -983,19 +984,24 @@ index 0000000..8fd0901
 +log_msg "mounted userdata at /newroot ($ROOT_DEV)"
 diff --git a/initramfs/parts/06-rootfs.sh b/initramfs/parts/06-rootfs.sh
 new file mode 100644
-index 0000000..0cab748
+index 0000000..fd7df93
 --- /dev/null
 +++ b/initramfs/parts/06-rootfs.sh
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,26 @@
 +if [ -n "$VENDOR_DEV" ] && [ -d /vendor ]; then
 +	bind_dir /vendor /newroot/vendor
 +	bind_dir /vendor/lib/modules /newroot/lib/modules
 +	bind_dir /vendor/lib/firmware /newroot/lib/firmware
 +fi
 +
-+if [ -d /usr/share/wayne/rootfs ]; then
-+	cp -a /usr/share/wayne/rootfs/. /newroot/
-+	log_msg "installed rootfs overlay"
++if [ -d /usr/share/wayne/rootfs ] &&
++   [ ! -e /newroot/etc/wayne-rootfs-overlay.done ]; then
++	if cp -a /usr/share/wayne/rootfs/. /newroot/; then
++		: > /newroot/etc/wayne-rootfs-overlay.done
++		log_msg "installed rootfs overlay on first boot"
++	else
++		log_msg "failed to install rootfs overlay"
++	fi
 +fi
 +
 +INIT=""
