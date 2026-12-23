@@ -7,6 +7,9 @@ export PATH="$PATH:/usr/sbin:/sbin"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="$ROOT/work"
 ROOTFS="$WORK/rootfs"
+ROOTFS_FILES="$ROOT/rootfs-files"
+ROOTFS_FRAGMENTS="$ROOT/rootfs-fragments"
+ROOTFS_TEMPLATES="$ROOT/rootfs-templates"
 USERDATA_IMG="$ROOT/userdata.img"
 USERDATA_RAW="$WORK/userdata.raw.img"
 APK_CACHE="$WORK/apk-cache"
@@ -123,130 +126,27 @@ if [[ -f "$polkit_dbus" ]]; then
 	mv "$polkit_dbus" "$polkit_dbus.disabled"
 fi
 
-# Minimal generic deviceinfo: this lets postmarketOS helpers such as
-# postmarketos-zram-swap run without a device-specific package.
-cat > "$ROOTFS/etc/deviceinfo" <<'EOF'
-deviceinfo_format_version="0"
-deviceinfo_name="Generic"
-deviceinfo_codename="generic"
-deviceinfo_arch="aarch64"
-EOF
+# Copy static rootfs configuration files from the repository overlay.
+if [[ -d "$ROOTFS_FILES" ]]; then
+	cp -R "$ROOTFS_FILES/." "$ROOTFS/"
+fi
 
 # /dev/fuse is needed by xdg-document-portal and other sandboxed helpers.
 if [[ -f "$ROOTFS/etc/modules" ]] && ! grep -qx 'fuse' "$ROOTFS/etc/modules"; then
-	printf 'fuse\n' >> "$ROOTFS/etc/modules"
+	cat "$ROOTFS_FRAGMENTS/etc/modules" >> "$ROOTFS/etc/modules"
 fi
-
-# Let graphical sessions and interactive logins reuse the OpenRC user session
-# bus at $XDG_RUNTIME_DIR/bus instead of spawning a second private bus.
-mkdir -p "$ROOTFS/etc/profile.d"
-cat > "$ROOTFS/etc/profile.d/50-openrc-user-dbus.sh" <<'EOF'
-# Use the OpenRC user session D-Bus daemon if no session bus is configured.
-if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-	export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
-fi
-EOF
-chmod 0644 "$ROOTFS/etc/profile.d/50-openrc-user-dbus.sh"
-
-# Default to a non-suspending Plasma Mobile policy: suspend/resume and display
-# blanking are not reliable yet on bring-up targets and can leave the phone
-# apparently frozen while it is actually unreachable.  The keys below are the
-# Plasma 6 PowerDevil per-profile settings; user configuration still overrides
-# these system-wide defaults later.
-mkdir -p "$ROOTFS/etc/xdg"
-cat > "$ROOTFS/etc/xdg/powerdevilrc" <<'EOF'
-[AC][Display]
-DimDisplayWhenIdle=false
-DimDisplayIdleTimeoutSec=0
-TurnOffDisplayWhenIdle=false
-TurnOffDisplayIdleTimeoutSec=0
-
-[AC][SuspendAndShutdown]
-AutoSuspendIdleTimeoutSec=0
-
-[Battery][Display]
-DimDisplayWhenIdle=false
-DimDisplayIdleTimeoutSec=0
-TurnOffDisplayWhenIdle=false
-TurnOffDisplayIdleTimeoutSec=0
-
-[Battery][SuspendAndShutdown]
-AutoSuspendIdleTimeoutSec=0
-
-[LowBattery][Display]
-DimDisplayWhenIdle=false
-DimDisplayIdleTimeoutSec=0
-TurnOffDisplayWhenIdle=false
-TurnOffDisplayIdleTimeoutSec=0
-
-[LowBattery][SuspendAndShutdown]
-AutoSuspendIdleTimeoutSec=0
-EOF
-cat > "$ROOTFS/etc/xdg/kscreenlockerrc" <<'EOF'
-[Daemon]
-Autolock=false
-LockOnResume=false
-EOF
 
 # Keep an elogind sleep inhibitor active even when no SSH session is open.
-mkdir -p "$ROOTFS/usr/local/lib"
-cat > "$ROOTFS/usr/local/lib/inhibit-suspend" <<'EOF'
-#!/bin/sh
-exit 254
-EOF
-chmod 0755 "$ROOTFS/usr/local/lib/inhibit-suspend"
-if [[ -f "$ROOTFS/etc/sleep-inhibitor.conf" ]]; then
-	cat >> "$ROOTFS/etc/sleep-inhibitor.conf" <<'EOF'
-
-  - path: /usr/local/lib/inhibit-suspend
-    name: Suspend disabled
-    period: .1
-    what: sleep
-EOF
+if [[ -f "$ROOTFS/etc/sleep-inhibitor.conf" ]] &&
+	! grep -q 'inhibit-suspend' "$ROOTFS/etc/sleep-inhibitor.conf"; then
+	cat "$ROOTFS_FRAGMENTS/etc/sleep-inhibitor.conf" >> "$ROOTFS/etc/sleep-inhibitor.conf"
 fi
-mkdir -p "$ROOTFS/etc/polkit-1/rules.d"
-cat > "$ROOTFS/etc/polkit-1/rules.d/50-disable-suspend.rules" <<'EOF'
-polkit.addRule(function(action, subject) {
-    if (action.id == "org.freedesktop.login1.suspend" ||
-        action.id == "org.freedesktop.login1.suspend-multiple-sessions" ||
-        action.id == "org.freedesktop.login1.hibernate" ||
-        action.id == "org.freedesktop.login1.hibernate-multiple-sessions") {
-        return polkit.Result.NO;
-    }
-});
-EOF
-mkdir -p "$ROOTFS/etc/NetworkManager/conf.d"
-cat > "$ROOTFS/etc/NetworkManager/conf.d/99-disable-wifi-powersave.conf" <<'EOF'
-[connection]
-wifi.powersave = 2
-EOF
 
 ROOT_UUID="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
 echo "==> Configuring rootfs"
 echo "$PMOS_HOSTNAME" > "$ROOTFS/etc/hostname"
-cat > "$ROOTFS/etc/hosts" <<EOF
-127.0.0.1 localhost
-::1 localhost
-127.0.1.1 ${PMOS_HOSTNAME}
-EOF
-cat > "$ROOTFS/etc/fstab" <<EOF
-UUID=${ROOT_UUID} / ext4 defaults,noatime 0 1
-proc /proc proc defaults 0 0
-sysfs /sys sysfs defaults 0 0
-tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0
-EOF
-
-mkdir -p "$ROOTFS/etc/ssh/sshd_config.d"
-cat > "$ROOTFS/etc/ssh/sshd_config.d/90-pmos-rootfs.conf" <<'EOF'
-PasswordAuthentication yes
-KbdInteractiveAuthentication yes
-PermitRootLogin no
-EOF
-chmod 0644 "$ROOTFS/etc/ssh/sshd_config.d/90-pmos-rootfs.conf"
-
-if [[ ! -e "$ROOTFS/etc/resolv.conf" ]]; then
-	printf 'nameserver 1.1.1.1\n' > "$ROOTFS/etc/resolv.conf"
-fi
+sed "s/@PMOS_HOSTNAME@/${PMOS_HOSTNAME}/g" "$ROOTFS_TEMPLATES/etc/hosts" > "$ROOTFS/etc/hosts"
+sed "s/@ROOT_UUID@/${ROOT_UUID}/g" "$ROOTFS_TEMPLATES/etc/fstab" > "$ROOTFS/etc/fstab"
 
 # Add the requested user, its home directory, group memberships and sudo rule.
 if ! chroot "$ROOTFS" /bin/sh -c "id '$PMOS_USER' >/dev/null 2>&1"; then
@@ -301,7 +201,7 @@ fi
 
 # Serial rescue/getty on the debug UART.
 if ! grep -q '^ttyMSM0::respawn:' "$ROOTFS/etc/inittab"; then
-	printf 'ttyMSM0::respawn:/sbin/getty -L 115200 ttyMSM0 vt100\n' >> "$ROOTFS/etc/inittab"
+	cat "$ROOTFS_FRAGMENTS/etc/inittab" >> "$ROOTFS/etc/inittab"
 fi
 
 echo "==> Creating userdata.img"

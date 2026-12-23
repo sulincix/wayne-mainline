@@ -16,7 +16,7 @@ index 8993df9..bed3371 100644
 +*~
 +.DS_Store
 diff --git a/README.md b/README.md
-index aec36a7..73227ff 100644
+index aec36a7..4d7f3a7 100644
 --- a/README.md
 +++ b/README.md
 @@ -5,10 +5,13 @@ Snapdragon 660). The Mi 6X shares its board design with the Xiaomi Mi A2
@@ -37,15 +37,21 @@ index aec36a7..73227ff 100644
  
  ## Project layout
  
-@@ -18,6 +21,7 @@ only model-specific differences.
+@@ -16,8 +19,12 @@ only model-specific differences.
+ | --- | --- |
+ | `build.sh` | One-shot build: fetch source, apply patches, compile, package kernel/vendor images |
  | `build-rootfs.sh` | Build generic postmarketOS v26.12 (Alpine 3.25) rootfs as `userdata.img` |
++| `rootfs-files/` | Static files copied into the generic rootfs by `build-rootfs.sh` |
++| `rootfs-fragments/` | Config snippets appended by `build-rootfs.sh` |
++| `rootfs-templates/` | Templates rendered by `build-rootfs.sh` (`hosts`, `fstab`) |
  | `keys/` | postmarketOS repository public key used by `build-rootfs.sh` |
- | `initramfs/init` | Initramfs init script (vendor mount, module loading, userdata handoff) |
-+| `initramfs/audio/` | SDM660 ALSA UCM and WirePlumber configs installed into the rootfs by the initramfs |
+-| `initramfs/init` | Initramfs init script (vendor mount, module loading, userdata handoff) |
++| `initramfs/init` | Minimal initramfs entrypoint; loads ordered scripts from `initramfs/lib/` and `initramfs/parts/` |
++| `initramfs/rootfs/` | Device rootfs overlay (Freedreno env, SDM660 ALSA UCM, WirePlumber config) copied into `/newroot` at boot |
  | `mkbootimg.py` | Standalone Android boot image v0 writer/verifier (called by `build.sh`) |
  | `patches/` | Wayne DTS/config/display/Bluetooth patches |
  | `firmware/` | Device firmware (WCN3990, QCA, Adreno, Venus, WLAN config, sensor registry) embedded into `vendor.img` |
-@@ -71,9 +75,32 @@ SDM660; the Mi A2/Wayne display (Novatek NT36672A), touchscreen, audio
+@@ -71,9 +78,32 @@ SDM660; the Mi A2/Wayne display (Novatek NT36672A), touchscreen, audio
       pulse does not reliably reset the controller. The setup is now done once
       and the controller stays running across HCI open/close, avoiding the
       second TLV download timeout when userspace sets the public address.
@@ -80,7 +86,7 @@ index aec36a7..73227ff 100644
  
  ## Build
  
-@@ -104,9 +131,39 @@ After a successful build, the project root contains `boot.img` and
+@@ -104,9 +134,39 @@ After a successful build, the project root contains `boot.img` and
  
  The rootfs is built without `pmbootstrap`: `apk.static` installs Alpine 3.25
  and postmarketOS v26.12 packages directly into a staging directory, then packs
@@ -123,7 +129,7 @@ index aec36a7..73227ff 100644
  
  Requirements on the host: root access, `qemu-aarch64` binfmt_misc, `mke2fs`,
  `e2fsck`, `img2simg`/`simg2img` (`android-sdk-libsparse-utils`), `chroot`,
-@@ -118,7 +175,7 @@ sudo ./build-rootfs.sh
+@@ -118,7 +178,7 @@ sudo ./build-rootfs.sh
  
  Optional environment variables:
  
@@ -132,7 +138,7 @@ index aec36a7..73227ff 100644
  - `PMOS_USER=user`, `PMOS_PASSWORD=147147` — initial account credentials
  - `PMOS_HOSTNAME=postmarketos` — image hostname
  - `PMOS_EXTRA_PACKAGES` — space-separated extra packages
-@@ -139,9 +196,11 @@ defaults the login is `user` / `147147`; change it through
+@@ -139,9 +199,11 @@ defaults the login is `user` / `147147`; change it through
  - page size: 4096, base: `0x00000000`, kernel offset: `0x00008000`,
    ramdisk offset: `0x01000000`, tags offset: `0x00000100`
  - kernel payload: `Image.gz` + `sdm660-xiaomi-wayne.dtb` (`Image.gz-dtb`)
@@ -147,7 +153,7 @@ index aec36a7..73227ff 100644
  
  Initramfs `/init` flow (`initramfs/init`):
  
-@@ -158,7 +217,12 @@ Initramfs `/init` flow (`initramfs/init`):
+@@ -158,7 +220,12 @@ Initramfs `/init` flow (`initramfs/init`):
     (`PARTNAME=vendor`) with `/dev/disk/by-partlabel/vendor` as fallback,
     mounts it read-only on `/vendor`, then bind-mounts
     `/vendor/lib/modules` on `/lib/modules` and, when present,
@@ -161,7 +167,7 @@ index aec36a7..73227ff 100644
  3. Loads essential modules with BusyBox `modprobe` (`msm`,
     `panel-novatek-nt36672a`, `novatek-nvt-ts`, USB and remoteproc drivers
     when present).
-@@ -166,8 +230,22 @@ Initramfs `/init` flow (`initramfs/init`):
+@@ -166,8 +233,19 @@ Initramfs `/init` flow (`initramfs/init`):
     `/newroot` (falling back to read-only/auto), moves the `/vendor` mount to
     `/newroot/vendor`, bind-mounts `vendor` modules/firmware into
     `/newroot/lib/modules` and `/newroot/lib/firmware`, moves `/proc`, `/sys`
@@ -172,14 +178,11 @@ index aec36a7..73227ff 100644
 +   `/var/lib/wayne-radio` in the new root, starts `start-radio` chrooted to
 +   run them and bring up MSS so `ath10k`/WLAN works without rootfs services,
 +   waits for `wlan0` and programs its persist MAC before rootfs services
-+   start, writes the Freedreno Adreno 512 workaround
-+   (`FD_MESA_DEBUG=noblit,inorder,gmem`) into `/etc/profile.d`,
-+   `/etc/tinydm.d/env-wayland.d` and `/etc/environment` so Plasma Mobile and
-+   command-line users get it automatically, installs the SDM660 ALSA UCM
-+   profile (`conf.d/sdm660/sdm660.conf`, `Xiaomi/jasmine/HiFi.conf`) and the
-+   WirePlumber 16-bit PCM rule (`51-sdm660-speaker-s16.conf`) into the rootfs
-+   so Plasma Mobile uses the speaker/headphones/microphone instead of a dummy
-+   output, then runs `switch_root /newroot /sbin/init` (with
++   start, installs the initramfs rootfs overlay (the Freedreno Adreno 512
++   workaround `FD_MESA_DEBUG=noblit,inorder,gmem` in
++   `/etc/profile.d/90-freedreno-wayne.sh`, which is also sourced by
++   `tinydm-run-session` through `/etc/profile`, and the SDM660 ALSA UCM and
++   WirePlumber configs), then runs `switch_root /newroot /sbin/init` (with
 +   `/usr/lib/systemd/systemd` and `/bin/init` as fallbacks). `start-radio`
 +   also waits for rootfs udev to create `hci0` and sets its persistent
 +   Bluetooth MAC through `btmgmt`.
@@ -266,10 +269,20 @@ index aec36a7..73227ff 100644
 +  initramfs; remove those files (or override the variable) if a later Mesa
 +  version fixes the underlying A5xx issue.
 diff --git a/build-rootfs.sh b/build-rootfs.sh
-index 54b6a8d..272b4b7 100755
+index 54b6a8d..d5ca7dd 100755
 --- a/build-rootfs.sh
 +++ b/build-rootfs.sh
-@@ -16,7 +16,7 @@ PMOS_CHANNEL="${PMOS_CHANNEL:-v26.12}"
+@@ -7,6 +7,9 @@ export PATH="$PATH:/usr/sbin:/sbin"
+ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ WORK="$ROOT/work"
+ ROOTFS="$WORK/rootfs"
++ROOTFS_FILES="$ROOT/rootfs-files"
++ROOTFS_FRAGMENTS="$ROOT/rootfs-fragments"
++ROOTFS_TEMPLATES="$ROOT/rootfs-templates"
+ USERDATA_IMG="$ROOT/userdata.img"
+ USERDATA_RAW="$WORK/userdata.raw.img"
+ APK_CACHE="$WORK/apk-cache"
+@@ -16,7 +19,7 @@ PMOS_CHANNEL="${PMOS_CHANNEL:-v26.12}"
  ALPINE_BRANCH="${ALPINE_BRANCH:-v3.25}"
  PMOS_MIRROR="${PMOS_MIRROR:-http://mirror.nura.eco/postmarketos}"
  ALPINE_MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
@@ -278,7 +291,7 @@ index 54b6a8d..272b4b7 100755
  PMOS_USER="${PMOS_USER:-user}"
  PMOS_PASSWORD="${PMOS_PASSWORD:-147147}"
  PMOS_HOSTNAME="${PMOS_HOSTNAME:-postmarketos}"
-@@ -79,7 +79,21 @@ EOF
+@@ -79,7 +82,21 @@ EOF
  
  PACKAGES=(postmarketos-base postmarketos-base-openrc
  	postmarketos-base-ui-wifi-wpa_supplicant
@@ -301,17 +314,38 @@ index 54b6a8d..272b4b7 100755
  if [[ -n "$PMOS_EXTRA_PACKAGES" ]]; then
  	read -r -a _extra <<< "$PMOS_EXTRA_PACKAGES"
  	PACKAGES+=("${_extra[@]}")
-@@ -93,6 +107,120 @@ echo "==> Installing postmarketOS ${PMOS_CHANNEL} (UI: ${PMOS_UI})"
+@@ -93,36 +110,47 @@ echo "==> Installing postmarketOS ${PMOS_CHANNEL} (UI: ${PMOS_UI})"
  	add "${PACKAGES[@]}"
  chmod 0755 "$ROOTFS"
  
+-ROOT_UUID="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
+-echo "==> Configuring rootfs"
+-echo "$PMOS_HOSTNAME" > "$ROOTFS/etc/hostname"
+-cat > "$ROOTFS/etc/hosts" <<EOF
+-127.0.0.1 localhost
+-::1 localhost
+-127.0.1.1 ${PMOS_HOSTNAME}
+-EOF
+-cat > "$ROOTFS/etc/fstab" <<EOF
+-UUID=${ROOT_UUID} / ext4 defaults,noatime 0 1
+-proc /proc proc defaults 0 0
+-sysfs /sys sysfs defaults 0 0
+-tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0
+-EOF
 +# Enable the generic hardware support daemons installed above.
 +for svc in elogind polkit bluetooth iio-sensor-proxy modemmanager urfkill tinydm; do
 +	if [[ -x "$ROOTFS/etc/init.d/$svc" ]]; then
 +		ln -sf "/etc/init.d/$svc" "$ROOTFS/etc/runlevels/default/$svc"
 +	fi
 +done
-+
+ 
+-mkdir -p "$ROOTFS/etc/ssh/sshd_config.d"
+-cat > "$ROOTFS/etc/ssh/sshd_config.d/90-pmos-rootfs.conf" <<'EOF'
+-PasswordAuthentication yes
+-KbdInteractiveAuthentication yes
+-PermitRootLogin no
+-EOF
+-chmod 0644 "$ROOTFS/etc/ssh/sshd_config.d/90-pmos-rootfs.conf"
 +# polkit is managed by OpenRC (and pulled in by ModemManager).  Its system
 +# D-Bus activation file can start a second polkitd concurrently during boot,
 +# which then exits with "Lost the name org.freedesktop.PolicyKit1"; disable
@@ -321,109 +355,30 @@ index 54b6a8d..272b4b7 100755
 +	mv "$polkit_dbus" "$polkit_dbus.disabled"
 +fi
 +
-+# Minimal generic deviceinfo: this lets postmarketOS helpers such as
-+# postmarketos-zram-swap run without a device-specific package.
-+cat > "$ROOTFS/etc/deviceinfo" <<'EOF'
-+deviceinfo_format_version="0"
-+deviceinfo_name="Generic"
-+deviceinfo_codename="generic"
-+deviceinfo_arch="aarch64"
-+EOF
-+
++# Copy static rootfs configuration files from the repository overlay.
++if [[ -d "$ROOTFS_FILES" ]]; then
++	cp -R "$ROOTFS_FILES/." "$ROOTFS/"
++fi
+ 
+-if [[ ! -e "$ROOTFS/etc/resolv.conf" ]]; then
+-	printf 'nameserver 1.1.1.1\n' > "$ROOTFS/etc/resolv.conf"
 +# /dev/fuse is needed by xdg-document-portal and other sandboxed helpers.
 +if [[ -f "$ROOTFS/etc/modules" ]] && ! grep -qx 'fuse' "$ROOTFS/etc/modules"; then
-+	printf 'fuse\n' >> "$ROOTFS/etc/modules"
-+fi
-+
-+# Let graphical sessions and interactive logins reuse the OpenRC user session
-+# bus at $XDG_RUNTIME_DIR/bus instead of spawning a second private bus.
-+mkdir -p "$ROOTFS/etc/profile.d"
-+cat > "$ROOTFS/etc/profile.d/50-openrc-user-dbus.sh" <<'EOF'
-+# Use the OpenRC user session D-Bus daemon if no session bus is configured.
-+if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-+	export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
-+fi
-+EOF
-+chmod 0644 "$ROOTFS/etc/profile.d/50-openrc-user-dbus.sh"
-+
-+# Default to a non-suspending Plasma Mobile policy: suspend/resume and display
-+# blanking are not reliable yet on bring-up targets and can leave the phone
-+# apparently frozen while it is actually unreachable.  The keys below are the
-+# Plasma 6 PowerDevil per-profile settings; user configuration still overrides
-+# these system-wide defaults later.
-+mkdir -p "$ROOTFS/etc/xdg"
-+cat > "$ROOTFS/etc/xdg/powerdevilrc" <<'EOF'
-+[AC][Display]
-+DimDisplayWhenIdle=false
-+DimDisplayIdleTimeoutSec=0
-+TurnOffDisplayWhenIdle=false
-+TurnOffDisplayIdleTimeoutSec=0
-+
-+[AC][SuspendAndShutdown]
-+AutoSuspendIdleTimeoutSec=0
-+
-+[Battery][Display]
-+DimDisplayWhenIdle=false
-+DimDisplayIdleTimeoutSec=0
-+TurnOffDisplayWhenIdle=false
-+TurnOffDisplayIdleTimeoutSec=0
-+
-+[Battery][SuspendAndShutdown]
-+AutoSuspendIdleTimeoutSec=0
-+
-+[LowBattery][Display]
-+DimDisplayWhenIdle=false
-+DimDisplayIdleTimeoutSec=0
-+TurnOffDisplayWhenIdle=false
-+TurnOffDisplayIdleTimeoutSec=0
-+
-+[LowBattery][SuspendAndShutdown]
-+AutoSuspendIdleTimeoutSec=0
-+EOF
-+cat > "$ROOTFS/etc/xdg/kscreenlockerrc" <<'EOF'
-+[Daemon]
-+Autolock=false
-+LockOnResume=false
-+EOF
-+
-+# Keep an elogind sleep inhibitor active even when no SSH session is open.
-+mkdir -p "$ROOTFS/usr/local/lib"
-+cat > "$ROOTFS/usr/local/lib/inhibit-suspend" <<'EOF'
-+#!/bin/sh
-+exit 254
-+EOF
-+chmod 0755 "$ROOTFS/usr/local/lib/inhibit-suspend"
-+if [[ -f "$ROOTFS/etc/sleep-inhibitor.conf" ]]; then
-+	cat >> "$ROOTFS/etc/sleep-inhibitor.conf" <<'EOF'
-+
-+  - path: /usr/local/lib/inhibit-suspend
-+    name: Suspend disabled
-+    period: .1
-+    what: sleep
-+EOF
-+fi
-+mkdir -p "$ROOTFS/etc/polkit-1/rules.d"
-+cat > "$ROOTFS/etc/polkit-1/rules.d/50-disable-suspend.rules" <<'EOF'
-+polkit.addRule(function(action, subject) {
-+    if (action.id == "org.freedesktop.login1.suspend" ||
-+        action.id == "org.freedesktop.login1.suspend-multiple-sessions" ||
-+        action.id == "org.freedesktop.login1.hibernate" ||
-+        action.id == "org.freedesktop.login1.hibernate-multiple-sessions") {
-+        return polkit.Result.NO;
-+    }
-+});
-+EOF
-+mkdir -p "$ROOTFS/etc/NetworkManager/conf.d"
-+cat > "$ROOTFS/etc/NetworkManager/conf.d/99-disable-wifi-powersave.conf" <<'EOF'
-+[connection]
-+wifi.powersave = 2
-+EOF
-+
- ROOT_UUID="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
- echo "==> Configuring rootfs"
- echo "$PMOS_HOSTNAME" > "$ROOTFS/etc/hostname"
-@@ -122,7 +250,7 @@ fi
++	cat "$ROOTFS_FRAGMENTS/etc/modules" >> "$ROOTFS/etc/modules"
+ fi
  
++# Keep an elogind sleep inhibitor active even when no SSH session is open.
++if [[ -f "$ROOTFS/etc/sleep-inhibitor.conf" ]] &&
++	! grep -q 'inhibit-suspend' "$ROOTFS/etc/sleep-inhibitor.conf"; then
++	cat "$ROOTFS_FRAGMENTS/etc/sleep-inhibitor.conf" >> "$ROOTFS/etc/sleep-inhibitor.conf"
++fi
++
++ROOT_UUID="$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid)"
++echo "==> Configuring rootfs"
++echo "$PMOS_HOSTNAME" > "$ROOTFS/etc/hostname"
++sed "s/@PMOS_HOSTNAME@/${PMOS_HOSTNAME}/g" "$ROOTFS_TEMPLATES/etc/hosts" > "$ROOTFS/etc/hosts"
++sed "s/@ROOT_UUID@/${ROOT_UUID}/g" "$ROOTFS_TEMPLATES/etc/fstab" > "$ROOTFS/etc/fstab"
++
  # Add the requested user, its home directory, group memberships and sudo rule.
  if ! chroot "$ROOTFS" /bin/sh -c "id '$PMOS_USER' >/dev/null 2>&1"; then
 -	chroot "$ROOTFS" /bin/sh -c "adduser -D -s /bin/ash '$PMOS_USER'"
@@ -431,7 +386,7 @@ index 54b6a8d..272b4b7 100755
  	chmod 0700 "$ROOTFS/home/$PMOS_USER"
  	for grp in wheel audio video input render netdev plugdev; do
  		chroot "$ROOTFS" /bin/sh -c \
-@@ -133,6 +261,36 @@ if ! chroot "$ROOTFS" /bin/sh -c "id '$PMOS_USER' >/dev/null 2>&1"; then
+@@ -133,6 +161,36 @@ if ! chroot "$ROOTFS" /bin/sh -c "id '$PMOS_USER' >/dev/null 2>&1"; then
  fi
  USER_UID=$(chroot "$ROOTFS" id -u "$PMOS_USER")
  USER_GID=$(chroot "$ROOTFS" id -g "$PMOS_USER")
@@ -468,8 +423,17 @@ index 54b6a8d..272b4b7 100755
  if [[ -x "$ROOTFS/usr/bin/sudo" ]]; then
  	mkdir -p "$ROOTFS/etc/sudoers.d"
  	echo "$PMOS_USER ALL=(ALL:ALL) ALL" > "$ROOTFS/etc/sudoers.d/90-pmos"
+@@ -143,7 +201,7 @@ fi
+ 
+ # Serial rescue/getty on the debug UART.
+ if ! grep -q '^ttyMSM0::respawn:' "$ROOTFS/etc/inittab"; then
+-	printf 'ttyMSM0::respawn:/sbin/getty -L 115200 ttyMSM0 vt100\n' >> "$ROOTFS/etc/inittab"
++	cat "$ROOTFS_FRAGMENTS/etc/inittab" >> "$ROOTFS/etc/inittab"
+ fi
+ 
+ echo "==> Creating userdata.img"
 diff --git a/build.sh b/build.sh
-index 52ae7d4..26d3680 100755
+index 52ae7d4..80f36ff 100755
 --- a/build.sh
 +++ b/build.sh
 @@ -19,7 +19,7 @@ IMAGE_GZ_DTB="$BUILD/Image.gz-dtb"
@@ -521,13 +485,16 @@ index 52ae7d4..26d3680 100755
  	if [[ -e "$INITRAMFS_DIR/bin/bbsuid" ]]; then
  		chmod 4755 "$INITRAMFS_DIR/bin/bbsuid"
  	fi
-@@ -182,6 +194,9 @@ prepare_initramfs() {
+@@ -182,6 +194,12 @@ prepare_initramfs() {
  		done
  	done
  	install -m 0755 "$ROOT/initramfs/init" "$INITRAMFS_DIR/init"
 +	install -m 0755 "$ROOT/initramfs/start-radio" "$INITRAMFS_DIR/usr/bin/wayne-radio-start"
-+	mkdir -p "$INITRAMFS_DIR/usr/share/wayne/audio"
-+	cp -a "$ROOT/initramfs/audio/." "$INITRAMFS_DIR/usr/share/wayne/audio/"
++	mkdir -p "$INITRAMFS_DIR/usr/share/wayne/init" \
++		"$INITRAMFS_DIR/usr/share/wayne/rootfs"
++	cp -a "$ROOT/initramfs/lib" "$INITRAMFS_DIR/usr/share/wayne/init/"
++	cp -a "$ROOT/initramfs/parts" "$INITRAMFS_DIR/usr/share/wayne/init/"
++	cp -a "$ROOT/initramfs/rootfs/." "$INITRAMFS_DIR/usr/share/wayne/rootfs/"
  	( cd "$INITRAMFS_DIR" && find . -print0 |
  		cpio --null -o -H newc --owner=0:0 2>/dev/null | gzip -9 > "$INITRAMFS" )
  }
@@ -539,11 +506,598 @@ index 0000000..61ab53f
 @@ -0,0 +1 @@
 +sns.reg
 \ No newline at end of file
-diff --git a/initramfs/audio/ucm2/Xiaomi/jasmine/HiFi.conf b/initramfs/audio/ucm2/Xiaomi/jasmine/HiFi.conf
+diff --git a/initramfs/init b/initramfs/init
+old mode 100644
+new mode 100755
+index 285bbac..2dd1b70
+--- a/initramfs/init
++++ b/initramfs/init
+@@ -1,216 +1,12 @@
+ #!/bin/sh
+ # Minimal initramfs init for Xiaomi Mi 6X (wayne).
+-# Mounts vendor (modules/firmware), loads essential modules, mounts userdata
+-# and hands over to its init. Falls back to a serial rescue shell on errors.
++# Loads modular init parts from /usr/share/wayne/init.
+ 
+ export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+ 
+-log_msg() {
+-	echo "wayne-initramfs: $*" > /dev/kmsg 2>/dev/null || true
+-}
++INIT_DIR=/usr/share/wayne/init
++. "$INIT_DIR/lib/common.sh"
+ 
+-mount -t devtmpfs devtmpfs /dev 2>/dev/null
+-mkdir -p /dev/pts /dev/shm
+-mount -t devpts devpts /dev/pts 2>/dev/null
+-mount -t proc proc /proc
+-mount -t sysfs sysfs /sys
+-
+-if [ -w /proc/sys/kernel/hotplug ]; then
+-	echo /sbin/mdev > /proc/sys/kernel/hotplug
+-fi
+-mdev -s 2>/dev/null
+-
+-setup_usb_acm() {
+-	mkdir -p /sys/kernel/config 2>/dev/null || true
+-	mount -t configfs none /sys/kernel/config 2>/dev/null || true
+-	g=/sys/kernel/config/usb_gadget/wayne
+-	mkdir -p "$g" 2>/dev/null || true
+-	echo 0x1d6b > "$g/idVendor" 2>/dev/null || true
+-	echo 0x0104 > "$g/idProduct" 2>/dev/null || true
+-	mkdir -p "$g/strings/0x409" "$g/configs/c.1/strings/0x409" 2>/dev/null || true
+-	echo wayne > "$g/strings/0x409/serialnumber" 2>/dev/null || true
+-	echo Xiaomi > "$g/strings/0x409/manufacturer" 2>/dev/null || true
+-	echo "Mi 6X" > "$g/strings/0x409/product" 2>/dev/null || true
+-	echo ACM > "$g/configs/c.1/strings/0x409/configuration" 2>/dev/null || true
+-	mkdir -p "$g/functions/acm.usb0" 2>/dev/null || true
+-	if [ -d "$g/functions/acm.usb0" ] && [ ! -e "$g/configs/c.1/acm.usb0" ]; then
+-		ln -s "$g/functions/acm.usb0" "$g/configs/c.1/acm.usb0" 2>/dev/null || true
+-	fi
+-	udc=""
+-	for u in /sys/class/udc/*; do
+-		[ -e "$u" ] || continue
+-		udc=$(basename "$u")
+-		echo "$udc" > "$g/UDC" 2>/dev/null || true
+-		break
+-	done
+-	log_msg "USB ACM gadget setup complete (UDC: ${udc:-none})"
+-}
+-
+-setup_usb_acm
+-
+-rescue_shell() {
+-	echo "wayne initramfs: $*"
+-	log_msg "rescue shell: $*"
+-	echo "Dropping to rescue shell (display/serial/USB ACM)."
+-	i=0
+-	while [ ! -c /dev/ttyGS0 ] && [ "$i" -lt 10 ]; do
+-		sleep 1
+-		i=$((i + 1))
+-	done
+-	if [ -c /dev/ttyGS0 ]; then
+-		echo "wayne initramfs: $*" > /dev/ttyGS0 2>/dev/null || true
+-		( setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1' ) &
+-	fi
+-	exec sh
+-}
+-
+-find_part() {
+-	name="$1"
+-	i=0
+-	while [ "$i" -lt 30 ]; do
+-		for uevent in /sys/class/block/*/uevent; do
+-			[ -f "$uevent" ] || continue
+-			if grep -q "^PARTNAME=${name}$" "$uevent"; then
+-				dev="/dev/$(basename "$(dirname "$uevent")")"
+-				if [ -b "$dev" ]; then
+-					echo "$dev"
+-					return 0
+-				fi
+-			fi
+-		done
+-		if [ -e "/dev/disk/by-partlabel/${name}" ]; then
+-			echo "/dev/disk/by-partlabel/${name}"
+-			return 0
+-		fi
+-		i=$((i + 1))
+-		sleep 1
+-	done
+-	return 1
+-}
+-
+-VENDOR_DEV=$(find_part vendor || true)
+-if [ -n "$VENDOR_DEV" ]; then
+-	mkdir -p /vendor
+-	if mount -t ext4 -o ro "$VENDOR_DEV" /vendor 2>/dev/null ||
+-	   mount -t auto -o ro "$VENDOR_DEV" /vendor 2>/dev/null; then
+-		log_msg "mounted vendor at /vendor ($VENDOR_DEV)"
+-		if [ -d /vendor/lib/modules ]; then
+-			mkdir -p /lib/modules
+-			mount --bind /vendor/lib/modules /lib/modules 2>/dev/null
+-		else
+-			log_msg "vendor module directory not found"
+-		fi
+-		if [ -d /vendor/lib/firmware ]; then
+-			mkdir -p /lib/firmware
+-			mount --bind /vendor/lib/firmware /lib/firmware 2>/dev/null
+-			log_msg "firmware bind-mounted from vendor"
+-		else
+-			log_msg "vendor firmware directory not found"
+-		fi
+-	else
+-		log_msg "failed to mount vendor ($VENDOR_DEV)"
+-	fi
+-else
+-	log_msg "vendor partition not found"
+-fi
+-
+-for mod in msm panel-novatek-nt36672a novatek-nvt-ts \
+-	dwc3-qcom phy-qcom-qusb2 qcom-q6v5-mss ath10k_snoc; do
+-	if modprobe "$mod" 2>/dev/null; then
+-		log_msg "loaded module $mod"
+-	else
+-		log_msg "module $mod not loaded"
+-	fi
++for part in "$INIT_DIR"/parts/*.sh; do
++	. "$part"
+ done
+-
+-ROOT_DEV=$(find_part userdata || true)
+-if [ -z "$ROOT_DEV" ]; then
+-	rescue_shell "userdata partition not found"
+-fi
+-
+-log_msg "checking userdata filesystem on $ROOT_DEV"
+-if command -v e2fsck >/dev/null 2>&1; then
+-	e2fsck -fy "$ROOT_DEV" >/dev/kmsg 2>&1
+-	fsck_rc=$?
+-	log_msg "e2fsck -fy exited with $fsck_rc"
+-else
+-	log_msg "e2fsck not available; skipping userdata check"
+-fi
+-
+-log_msg "resizing userdata filesystem on $ROOT_DEV"
+-if command -v resize2fs >/dev/null 2>&1; then
+-	if resize2fs "$ROOT_DEV" >/dev/kmsg 2>&1; then
+-		log_msg "userdata filesystem resized"
+-	else
+-		log_msg "resize2fs failed on userdata; continuing without resize"
+-	fi
+-else
+-	log_msg "resize2fs not available; skipping userdata resize"
+-fi
+-
+-mkdir -p /newroot
+-if ! mount -t ext4 -o rw "$ROOT_DEV" /newroot 2>/dev/null &&
+-   ! mount -t ext4 -o ro "$ROOT_DEV" /newroot 2>/dev/null &&
+-   ! mount -t auto -o ro "$ROOT_DEV" /newroot 2>/dev/null; then
+-	rescue_shell "failed to mount userdata ($ROOT_DEV)"
+-fi
+-log_msg "mounted userdata at /newroot ($ROOT_DEV)"
+-
+-if [ -n "$VENDOR_DEV" ] && [ -d /vendor ]; then
+-	mkdir -p /newroot/vendor
+-	if mount --bind /vendor /newroot/vendor 2>/dev/null; then
+-		log_msg "bind-mounted /vendor into /newroot/vendor"
+-	else
+-		log_msg "failed to bind-mount /vendor into /newroot/vendor"
+-	fi
+-	if [ -d /vendor/lib/modules ]; then
+-		mkdir -p /newroot/lib/modules
+-		if mount --bind /vendor/lib/modules /newroot/lib/modules 2>/dev/null; then
+-			log_msg "bind-mounted vendor modules into /newroot/lib/modules"
+-		else
+-			log_msg "failed to bind-mount vendor modules into /newroot/lib/modules"
+-		fi
+-	fi
+-	if [ -d /vendor/lib/firmware ]; then
+-		mkdir -p /newroot/lib/firmware
+-		if mount --bind /vendor/lib/firmware /newroot/lib/firmware 2>/dev/null; then
+-			log_msg "bind-mounted vendor firmware into /newroot/lib/firmware"
+-		else
+-			log_msg "failed to bind-mount vendor firmware into /newroot/lib/firmware"
+-		fi
+-	fi
+-fi
+-
+-INIT=""
+-for cand in /sbin/init /usr/lib/systemd/systemd /bin/init; do
+-	if [ -x "/newroot${cand}" ]; then
+-		INIT="$cand"
+-		break
+-	fi
+-done
+-if [ -z "$INIT" ]; then
+-	rescue_shell "no init found on userdata"
+-fi
+-
+-mkdir -p /newroot/proc /newroot/sys /newroot/dev
+-mount --move /proc /newroot/proc 2>/dev/null || true
+-mount --move /sys /newroot/sys 2>/dev/null || true
+-mount --move /dev /newroot/dev 2>/dev/null || true
+-
+-if [ -c /newroot/dev/ttyGS0 ]; then
+-	shell=""
+-	for s in /bin/sh /bin/bash /usr/bin/bash; do
+-		if [ -x "/newroot$s" ]; then
+-			shell="$s"
+-			break
+-		fi
+-	done
+-	if [ -n "$shell" ]; then
+-		setsid sh -c 'exec chroot /newroot "$1" </newroot/dev/ttyGS0 >/newroot/dev/ttyGS0 2>&1' sh "$shell" &
+-		sleep 1
+-		log_msg "started USB ACM root shell ($shell)"
+-	fi
+-fi
+-
+-log_msg "starting $INIT from userdata"
+-exec switch_root /newroot "$INIT"
+diff --git a/initramfs/lib/common.sh b/initramfs/lib/common.sh
+new file mode 100644
+index 0000000..a24c32e
+--- /dev/null
++++ b/initramfs/lib/common.sh
+@@ -0,0 +1,69 @@
++log_msg() {
++	if [ -w /dev/kmsg ]; then
++		echo "wayne-initramfs: $*" > /dev/kmsg 2>/dev/null || true
++	elif [ -w /newroot/dev/kmsg ]; then
++		echo "wayne-initramfs: $*" > /newroot/dev/kmsg 2>/dev/null || true
++	fi
++}
++
++wait_for_path() {
++	path="$1"
++	tries="${2:-150}"
++	interval="${3:-0.1}"
++	i=0
++	while [ ! -e "$path" ] && [ "$i" -lt "$tries" ]; do
++		sleep "$interval"
++		i=$((i + 1))
++	done
++	[ -e "$path" ]
++}
++
++rescue_shell() {
++	echo "wayne initramfs: $*"
++	log_msg "rescue shell: $*"
++	echo "Dropping to rescue shell (display/serial/USB ACM)."
++	if wait_for_path /dev/ttyGS0 10 1; then
++		echo "wayne initramfs: $*" > /dev/ttyGS0 2>/dev/null || true
++		( setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1' ) &
++	fi
++	exec sh
++}
++
++find_part() {
++	name="$1"
++	i=0
++	while [ "$i" -lt 30 ]; do
++		for uevent in /sys/class/block/*/uevent; do
++			[ -f "$uevent" ] || continue
++			if grep -q "^PARTNAME=${name}$" "$uevent"; then
++				dev="/dev/$(basename "$(dirname "$uevent")")"
++				if [ -b "$dev" ]; then
++					echo "$dev"
++					return 0
++				fi
++			fi
++		done
++		if [ -e "/dev/disk/by-partlabel/${name}" ]; then
++			echo "/dev/disk/by-partlabel/${name}"
++			return 0
++		fi
++		i=$((i + 1))
++		sleep 1
++	done
++	return 1
++}
++
++bind_dir() {
++	src="$1"
++	dst="$2"
++	if [ ! -d "$src" ]; then
++		log_msg "bind source not found: $src"
++		return 0
++	fi
++	mkdir -p "$dst"
++	if mount --bind "$src" "$dst" 2>/dev/null; then
++		log_msg "bind-mounted $src at $dst"
++	else
++		log_msg "failed to bind-mount $src at $dst"
++	fi
++}
+diff --git a/initramfs/parts/01-devices.sh b/initramfs/parts/01-devices.sh
+new file mode 100644
+index 0000000..4c1bb38
+--- /dev/null
++++ b/initramfs/parts/01-devices.sh
+@@ -0,0 +1,24 @@
++mount -t devtmpfs devtmpfs /dev 2>/dev/null
++mkdir -p /dev/pts /dev/shm
++mount -t devpts devpts /dev/pts 2>/dev/null
++mount -t proc proc /proc
++mount -t sysfs sysfs /sys
++
++if [ -w /proc/sys/kernel/hotplug ]; then
++	echo /sbin/mdev > /proc/sys/kernel/hotplug
++fi
++mdev -s 2>/dev/null
++
++mkdir -p /dev/disk/by-partlabel
++for uevent in /sys/class/block/*/uevent; do
++	[ -f "$uevent" ] || continue
++	partname=""
++	devname=""
++	while IFS='=' read -r key val; do
++		[ "$key" = "PARTNAME" ] && partname="$val"
++		[ "$key" = "DEVNAME" ] && devname="$val"
++	done < "$uevent"
++	if [ -n "$partname" ] && [ -n "$devname" ]; then
++		ln -sf "../../$devname" "/dev/disk/by-partlabel/$partname"
++	fi
++done
+diff --git a/initramfs/parts/02-usb-acm.sh b/initramfs/parts/02-usb-acm.sh
+new file mode 100644
+index 0000000..60287c6
+--- /dev/null
++++ b/initramfs/parts/02-usb-acm.sh
+@@ -0,0 +1,23 @@
++mkdir -p /sys/kernel/config 2>/dev/null || true
++mount -t configfs none /sys/kernel/config 2>/dev/null || true
++g=/sys/kernel/config/usb_gadget/wayne
++mkdir -p "$g" 2>/dev/null || true
++echo 0x1d6b > "$g/idVendor" 2>/dev/null || true
++echo 0x0104 > "$g/idProduct" 2>/dev/null || true
++mkdir -p "$g/strings/0x409" "$g/configs/c.1/strings/0x409" 2>/dev/null || true
++echo wayne > "$g/strings/0x409/serialnumber" 2>/dev/null || true
++echo Xiaomi > "$g/strings/0x409/manufacturer" 2>/dev/null || true
++echo "Mi 6X" > "$g/strings/0x409/product" 2>/dev/null || true
++echo ACM > "$g/configs/c.1/strings/0x409/configuration" 2>/dev/null || true
++mkdir -p "$g/functions/acm.usb0" 2>/dev/null || true
++if [ -d "$g/functions/acm.usb0" ] && [ ! -e "$g/configs/c.1/acm.usb0" ]; then
++	ln -s "$g/functions/acm.usb0" "$g/configs/c.1/acm.usb0" 2>/dev/null || true
++fi
++udc=""
++for u in /sys/class/udc/*; do
++	[ -e "$u" ] || continue
++	udc=$(basename "$u")
++	echo "$udc" > "$g/UDC" 2>/dev/null || true
++	break
++done
++log_msg "USB ACM gadget setup complete (UDC: ${udc:-none})"
+diff --git a/initramfs/parts/03-vendor.sh b/initramfs/parts/03-vendor.sh
+new file mode 100644
+index 0000000..48e12c8
+--- /dev/null
++++ b/initramfs/parts/03-vendor.sh
+@@ -0,0 +1,24 @@
++VENDOR_DEV=$(find_part vendor || true)
++if [ -n "$VENDOR_DEV" ]; then
++	mkdir -p /vendor
++	if mount -t ext4 -o ro "$VENDOR_DEV" /vendor 2>/dev/null ||
++	   mount -t auto -o ro "$VENDOR_DEV" /vendor 2>/dev/null; then
++		log_msg "mounted vendor at /vendor ($VENDOR_DEV)"
++		bind_dir /vendor/lib/modules /lib/modules
++		bind_dir /vendor/lib/firmware /lib/firmware
++	else
++		log_msg "failed to mount vendor ($VENDOR_DEV)"
++	fi
++else
++	log_msg "vendor partition not found"
++fi
++
++for mod in msm panel-novatek-nt36672a novatek-nvt-ts \
++	dwc3-qcom phy-qcom-qusb2 qcom-q6v5-mss ath10k_snoc \
++	rmtfs_mem qcom_pd_mapper qrtr-smd; do
++	if modprobe "$mod" 2>/dev/null; then
++		log_msg "loaded module $mod"
++	else
++		log_msg "module $mod not loaded"
++	fi
++done
+diff --git a/initramfs/parts/04-persist.sh b/initramfs/parts/04-persist.sh
+new file mode 100644
+index 0000000..714f3fe
+--- /dev/null
++++ b/initramfs/parts/04-persist.sh
+@@ -0,0 +1,39 @@
++# Persist stores Qualcomm's Bluetooth MAC as little-endian bytes while the
++# WLAN MAC file is already in network order.
++read_mac_reversed() {
++	file="$1"
++	skip="${2:-0}"
++	set -- $(/bin/busybox od -An -tu1 -j "$skip" -N6 "$file" 2>/dev/null)
++	[ "$#" -eq 6 ] || return 1
++	[ "$1" -ne 0 ] || return 1
++	printf '%02X:%02X:%02X:%02X:%02X:%02X' "$6" "$5" "$4" "$3" "$2" "$1"
++}
++
++read_mac_direct() {
++	file="$1"
++	set -- $(/bin/busybox od -An -tu1 -N6 "$file" 2>/dev/null)
++	[ "$#" -eq 6 ] || return 1
++	[ "$1" -ne 0 ] || return 1
++	printf '%02X:%02X:%02X:%02X:%02X:%02X' "$1" "$2" "$3" "$4" "$5" "$6"
++}
++
++BT_MAC=""
++WLAN_MAC=""
++PERSIST_DEV=$(find_part persist || true)
++if [ -n "$PERSIST_DEV" ]; then
++	mkdir -p /persist
++	if mount -t ext4 -o ro "$PERSIST_DEV" /persist 2>/dev/null ||
++	   mount -t auto -o ro "$PERSIST_DEV" /persist 2>/dev/null; then
++		BT_MAC=$(read_mac_reversed /persist/wlan_bt/bt.mac || true)
++		if [ -z "$BT_MAC" ]; then
++			BT_MAC=$(read_mac_reversed /persist/bluetooth/.bt_nv.bin 3 || true)
++		fi
++		WLAN_MAC=$(read_mac_direct /persist/wlan_bt/wlan.mac || true)
++		umount /persist 2>/dev/null || true
++		log_msg "persist MACs: BT=${BT_MAC:-none} WLAN=${WLAN_MAC:-none}"
++	else
++		log_msg "failed to mount persist ($PERSIST_DEV)"
++	fi
++else
++	log_msg "persist partition not found"
++fi
+diff --git a/initramfs/parts/05-userdata.sh b/initramfs/parts/05-userdata.sh
+new file mode 100644
+index 0000000..8fd0901
+--- /dev/null
++++ b/initramfs/parts/05-userdata.sh
+@@ -0,0 +1,32 @@
++ROOT_DEV=$(find_part userdata || true)
++if [ -z "$ROOT_DEV" ]; then
++	rescue_shell "userdata partition not found"
++fi
++
++log_msg "checking userdata filesystem on $ROOT_DEV"
++if command -v e2fsck >/dev/null 2>&1; then
++	e2fsck -fy "$ROOT_DEV" >/dev/kmsg 2>&1
++	fsck_rc=$?
++	log_msg "e2fsck -fy exited with $fsck_rc"
++else
++	log_msg "e2fsck not available; skipping userdata check"
++fi
++
++log_msg "resizing userdata filesystem on $ROOT_DEV"
++if command -v resize2fs >/dev/null 2>&1; then
++	if resize2fs "$ROOT_DEV" >/dev/kmsg 2>&1; then
++		log_msg "userdata filesystem resized"
++	else
++		log_msg "resize2fs failed on userdata; continuing without resize"
++	fi
++else
++	log_msg "resize2fs not available; skipping userdata resize"
++fi
++
++mkdir -p /newroot
++if ! mount -t ext4 -o rw "$ROOT_DEV" /newroot 2>/dev/null &&
++   ! mount -t ext4 -o ro "$ROOT_DEV" /newroot 2>/dev/null &&
++   ! mount -t auto -o ro "$ROOT_DEV" /newroot 2>/dev/null; then
++	rescue_shell "failed to mount userdata ($ROOT_DEV)"
++fi
++log_msg "mounted userdata at /newroot ($ROOT_DEV)"
+diff --git a/initramfs/parts/06-rootfs.sh b/initramfs/parts/06-rootfs.sh
+new file mode 100644
+index 0000000..0cab748
+--- /dev/null
++++ b/initramfs/parts/06-rootfs.sh
+@@ -0,0 +1,21 @@
++if [ -n "$VENDOR_DEV" ] && [ -d /vendor ]; then
++	bind_dir /vendor /newroot/vendor
++	bind_dir /vendor/lib/modules /newroot/lib/modules
++	bind_dir /vendor/lib/firmware /newroot/lib/firmware
++fi
++
++if [ -d /usr/share/wayne/rootfs ]; then
++	cp -a /usr/share/wayne/rootfs/. /newroot/
++	log_msg "installed rootfs overlay"
++fi
++
++INIT=""
++for cand in /sbin/init /usr/lib/systemd/systemd /bin/init; do
++	if [ -x "/newroot${cand}" ]; then
++		INIT="$cand"
++		break
++	fi
++done
++if [ -z "$INIT" ]; then
++	rescue_shell "no init found on userdata"
++fi
+diff --git a/initramfs/parts/07-root-mounts.sh b/initramfs/parts/07-root-mounts.sh
+new file mode 100644
+index 0000000..ee88268
+--- /dev/null
++++ b/initramfs/parts/07-root-mounts.sh
+@@ -0,0 +1,4 @@
++mkdir -p /newroot/proc /newroot/sys /newroot/dev
++mount --move /proc /newroot/proc 2>/dev/null || true
++mount --move /sys /newroot/sys 2>/dev/null || true
++mount --move /dev /newroot/dev 2>/dev/null || true
+diff --git a/initramfs/parts/08-radio.sh b/initramfs/parts/08-radio.sh
+new file mode 100644
+index 0000000..bfad361
+--- /dev/null
++++ b/initramfs/parts/08-radio.sh
+@@ -0,0 +1,21 @@
++if [ -x /usr/bin/wayne-radio-start ]; then
++	R=/newroot/var/lib/wayne-radio
++	mkdir -p "$R/bin" "$R/lib"
++	cp /usr/bin/rmtfs /usr/bin/tqftpserv /usr/bin/diag-router "$R/bin/" 2>/dev/null
++	cp /usr/bin/btmgmt "$R/bin/" 2>/dev/null
++	cp /usr/bin/wayne-radio-start "$R/start-radio" 2>/dev/null
++	for f in /lib/ld-musl-aarch64.so.1 /usr/lib/ld-musl-aarch64.so.1; do
++		[ -f "$f" ] && { cat "$f" > "$R/lib/ld-musl-aarch64.so.1"; break; }
++	done
++	ln -sf ld-musl-aarch64.so.1 "$R/lib/libc.musl-aarch64.so.1"
++	for lib in libqrtr.so.1 libudev.so.1 libzstd.so.1 \
++		libglib-2.0.so.0 libintl.so.8 libpcre2-8.so.0 libreadline.so.8 \
++		libncursesw.so.6 libtinfo.so.6 libgcc_s.so.1 libz.so.1; do
++		for d in /lib /usr/lib; do
++			[ -e "$d/$lib" ] && { cat "$d/$lib" > "$R/lib/$lib"; break; }
++		done
++	done
++	chmod 0755 "$R/start-radio" "$R/bin/"* "$R/lib/ld-musl-aarch64.so.1"
++	setsid chroot /newroot /bin/sh /var/lib/wayne-radio/start-radio "$BT_MAC" \
++		</newroot/dev/null >/newroot/dev/null 2>&1 &
++fi
+diff --git a/initramfs/parts/09-handoff.sh b/initramfs/parts/09-handoff.sh
+new file mode 100644
+index 0000000..a5ef86c
+--- /dev/null
++++ b/initramfs/parts/09-handoff.sh
+@@ -0,0 +1,35 @@
++if [ -n "$WLAN_MAC" ]; then
++	if wait_for_path /newroot/sys/class/net/wlan0 150 0.1; then
++		i=0
++		while [ "$i" -lt 20 ]; do
++			if /bin/busybox ip link set dev wlan0 down 2>/dev/null &&
++			   /bin/busybox ip link set dev wlan0 address "$WLAN_MAC" 2>/dev/null; then
++				log_msg "set wlan0 MAC to $WLAN_MAC"
++				break
++			fi
++			sleep 0.2
++			i=$((i + 1))
++		done
++		[ "$i" -lt 20 ] || log_msg "failed to set wlan0 MAC"
++	else
++		log_msg "wlan0 did not appear; skipping WLAN MAC"
++	fi
++fi
++
++if [ -c /newroot/dev/ttyGS0 ]; then
++	shell=""
++	for s in /bin/sh /bin/bash /usr/bin/bash; do
++		if [ -x "/newroot$s" ]; then
++			shell="$s"
++			break
++		fi
++	done
++	if [ -n "$shell" ]; then
++		setsid sh -c 'exec chroot /newroot "$1" </newroot/dev/ttyGS0 >/newroot/dev/ttyGS0 2>&1' sh "$shell" &
++		sleep 1
++		log_msg "started USB ACM root shell ($shell)"
++	fi
++fi
++
++log_msg "starting $INIT from userdata"
++exec switch_root /newroot "$INIT"
+diff --git a/initramfs/rootfs/etc/profile.d/90-freedreno-wayne.sh b/initramfs/rootfs/etc/profile.d/90-freedreno-wayne.sh
+new file mode 100644
+index 0000000..0ef0e71
+--- /dev/null
++++ b/initramfs/rootfs/etc/profile.d/90-freedreno-wayne.sh
+@@ -0,0 +1 @@
++export FD_MESA_DEBUG="${FD_MESA_DEBUG:-noblit,inorder,gmem}"
+diff --git a/initramfs/rootfs/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf b/initramfs/rootfs/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf
 new file mode 100644
 index 0000000..6f5b9ac
 --- /dev/null
-+++ b/initramfs/audio/ucm2/Xiaomi/jasmine/HiFi.conf
++++ b/initramfs/rootfs/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf
 @@ -0,0 +1,134 @@
 +# Xiaomi Mi A2 audio paths. One playback stream (MultiMedia1, hw:0) is routed by the ADSP to
 +# either the TAS2557 speaker amplifier (Primary MI2S) or the PM660L codec (internal MI2S 0:
@@ -679,11 +1233,11 @@ index 0000000..6f5b9ac
 +		JackControl "Mic Jack"
 +	}
 +}
-diff --git a/initramfs/audio/ucm2/conf.d/sdm660/sdm660.conf b/initramfs/audio/ucm2/conf.d/sdm660/sdm660.conf
+diff --git a/initramfs/rootfs/usr/share/alsa/ucm2/conf.d/sdm660/sdm660.conf b/initramfs/rootfs/usr/share/alsa/ucm2/conf.d/sdm660/sdm660.conf
 new file mode 100644
 index 0000000..78be15a
 --- /dev/null
-+++ b/initramfs/audio/ucm2/conf.d/sdm660/sdm660.conf
++++ b/initramfs/rootfs/usr/share/alsa/ucm2/conf.d/sdm660/sdm660.conf
 @@ -0,0 +1,7 @@
 +Syntax 3
 +
@@ -692,11 +1246,11 @@ index 0000000..78be15a
 +	File "/Xiaomi/jasmine/HiFi.conf"
 +	Comment "Music and the microphone"
 +}
-diff --git a/initramfs/audio/wireplumber/51-sdm660-speaker-s16.conf b/initramfs/audio/wireplumber/51-sdm660-speaker-s16.conf
+diff --git a/initramfs/rootfs/usr/share/wireplumber/wireplumber.conf.d/51-sdm660-speaker-s16.conf b/initramfs/rootfs/usr/share/wireplumber/wireplumber.conf.d/51-sdm660-speaker-s16.conf
 new file mode 100644
 index 0000000..42ed105
 --- /dev/null
-+++ b/initramfs/audio/wireplumber/51-sdm660-speaker-s16.conf
++++ b/initramfs/rootfs/usr/share/wireplumber/wireplumber.conf.d/51-sdm660-speaker-s16.conf
 @@ -0,0 +1,11 @@
 +# The Mi A2's ADSP front ends mishandle 24-bit PCM: S24_LE (24 bits in the low bits of a 32-bit
 +# word) is read as MSB-justified. Playback came out ~48 dB too quiet (mic through hw:0,0 with
@@ -709,223 +1263,6 @@ index 0000000..42ed105
 +    actions = { update-props = { audio.format = "S16LE" } }
 +  }
 +]
-diff --git a/initramfs/init b/initramfs/init
-index 285bbac..de6fa02 100644
---- a/initramfs/init
-+++ b/initramfs/init
-@@ -6,7 +6,11 @@
- export PATH=/sbin:/usr/sbin:/bin:/usr/bin
- 
- log_msg() {
--	echo "wayne-initramfs: $*" > /dev/kmsg 2>/dev/null || true
-+	if [ -w /dev/kmsg ]; then
-+		echo "wayne-initramfs: $*" > /dev/kmsg 2>/dev/null || true
-+	elif [ -w /newroot/dev/kmsg ]; then
-+		echo "wayne-initramfs: $*" > /newroot/dev/kmsg 2>/dev/null || true
-+	fi
- }
- 
- mount -t devtmpfs devtmpfs /dev 2>/dev/null
-@@ -20,6 +24,20 @@ if [ -w /proc/sys/kernel/hotplug ]; then
- fi
- mdev -s 2>/dev/null
- 
-+mkdir -p /dev/disk/by-partlabel
-+for uevent in /sys/class/block/*/uevent; do
-+	[ -f "$uevent" ] || continue
-+	partname=""
-+	devname=""
-+	while IFS='=' read -r key val; do
-+		[ "$key" = "PARTNAME" ] && partname="$val"
-+		[ "$key" = "DEVNAME" ] && devname="$val"
-+	done < "$uevent"
-+	if [ -n "$partname" ] && [ -n "$devname" ]; then
-+		ln -sf "../../$devname" "/dev/disk/by-partlabel/$partname"
-+	fi
-+done
-+
- setup_usb_acm() {
- 	mkdir -p /sys/kernel/config 2>/dev/null || true
- 	mount -t configfs none /sys/kernel/config 2>/dev/null || true
-@@ -88,6 +106,78 @@ find_part() {
- 	return 1
- }
- 
-+# Persist stores Qualcomm's Bluetooth MAC as little-endian bytes while the
-+# WLAN MAC file is already in network order.
-+read_mac_reversed() {
-+	file="$1"
-+	skip="${2:-0}"
-+	set -- $(/bin/busybox od -An -tu1 -j "$skip" -N6 "$file" 2>/dev/null)
-+	[ "$#" -eq 6 ] || return 1
-+	[ "$1" -ne 0 ] || return 1
-+	printf '%02X:%02X:%02X:%02X:%02X:%02X' "$6" "$5" "$4" "$3" "$2" "$1"
-+}
-+
-+read_mac_direct() {
-+	file="$1"
-+	set -- $(/bin/busybox od -An -tu1 -N6 "$file" 2>/dev/null)
-+	[ "$#" -eq 6 ] || return 1
-+	[ "$1" -ne 0 ] || return 1
-+	printf '%02X:%02X:%02X:%02X:%02X:%02X' "$1" "$2" "$3" "$4" "$5" "$6"
-+}
-+
-+setup_gpu_env() {
-+	# Freedreno A5xx (Adreno 512) rendering workaround.  Keep it in the
-+	# rootfs-independent initramfs so the generic rootfs does not have to
-+	# carry device-specific GPU settings; user environment can still override.
-+	mkdir -p /newroot/etc/profile.d \
-+		/newroot/etc/tinydm.d/env-wayland.d
-+	cat > /newroot/etc/profile.d/90-freedreno-wayne.sh <<'EOF'
-+export FD_MESA_DEBUG="${FD_MESA_DEBUG:-noblit,inorder,gmem}"
-+EOF
-+	cat > /newroot/etc/tinydm.d/env-wayland.d/50-freedreno-wayne.sh <<'EOF'
-+export FD_MESA_DEBUG="${FD_MESA_DEBUG:-noblit,inorder,gmem}"
-+EOF
-+	chmod 0644 /newroot/etc/profile.d/90-freedreno-wayne.sh \
-+		/newroot/etc/tinydm.d/env-wayland.d/50-freedreno-wayne.sh \
-+		2>/dev/null || true
-+	if [ -f /newroot/etc/environment ]; then
-+		if ! grep -q '^FD_MESA_DEBUG=' /newroot/etc/environment 2>/dev/null; then
-+			printf '%s\n' 'FD_MESA_DEBUG=noblit,inorder,gmem' \
-+				>> /newroot/etc/environment
-+		fi
-+	else
-+		printf '%s\n' 'FD_MESA_DEBUG=noblit,inorder,gmem' \
-+			> /newroot/etc/environment
-+	fi
-+	log_msg "configured Freedreno GPU workaround in rootfs environment"
-+}
-+
-+setup_audio_config() {
-+	# SDM660 sound card (snd-sm8250 machine driver, TAS2557 speaker amp and
-+	# PM660L codec).  These are device/SoC specific userspace configs, so the
-+	# generic rootfs does not carry them; the initramfs installs them every
-+	# boot without overriding user configuration in /etc or $HOME.
-+	if [ -d /usr/share/wayne/audio/ucm2 ]; then
-+		mkdir -p /newroot/usr/share/alsa/ucm2/conf.d/sdm660 \
-+			/newroot/usr/share/alsa/ucm2/Xiaomi/jasmine
-+		cp /usr/share/wayne/audio/ucm2/conf.d/sdm660/sdm660.conf \
-+			/newroot/usr/share/alsa/ucm2/conf.d/sdm660/sdm660.conf
-+		cp /usr/share/wayne/audio/ucm2/Xiaomi/jasmine/HiFi.conf \
-+			/newroot/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf
-+	fi
-+	if [ -d /usr/share/wayne/audio/wireplumber ]; then
-+		mkdir -p /newroot/usr/share/wireplumber/wireplumber.conf.d
-+		cp /usr/share/wayne/audio/wireplumber/51-sdm660-speaker-s16.conf \
-+			/newroot/usr/share/wireplumber/wireplumber.conf.d/51-sdm660-speaker-s16.conf
-+	fi
-+	chmod 0644 \
-+		/newroot/usr/share/alsa/ucm2/conf.d/sdm660/sdm660.conf \
-+		/newroot/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf \
-+		/newroot/usr/share/wireplumber/wireplumber.conf.d/51-sdm660-speaker-s16.conf \
-+		2>/dev/null || true
-+	log_msg "configured SDM660 ALSA UCM and WirePlumber audio profile"
-+}
-+
- VENDOR_DEV=$(find_part vendor || true)
- if [ -n "$VENDOR_DEV" ]; then
- 	mkdir -p /vendor
-@@ -115,7 +205,8 @@ else
- fi
- 
- for mod in msm panel-novatek-nt36672a novatek-nvt-ts \
--	dwc3-qcom phy-qcom-qusb2 qcom-q6v5-mss ath10k_snoc; do
-+	dwc3-qcom phy-qcom-qusb2 qcom-q6v5-mss ath10k_snoc \
-+	rmtfs_mem qcom_pd_mapper qrtr-smd; do
- 	if modprobe "$mod" 2>/dev/null; then
- 		log_msg "loaded module $mod"
- 	else
-@@ -123,6 +214,27 @@ for mod in msm panel-novatek-nt36672a novatek-nvt-ts \
- 	fi
- done
- 
-+BT_MAC=""
-+WLAN_MAC=""
-+PERSIST_DEV=$(find_part persist || true)
-+if [ -n "$PERSIST_DEV" ]; then
-+	mkdir -p /persist
-+	if mount -t ext4 -o ro "$PERSIST_DEV" /persist 2>/dev/null ||
-+	   mount -t auto -o ro "$PERSIST_DEV" /persist 2>/dev/null; then
-+		BT_MAC=$(read_mac_reversed /persist/wlan_bt/bt.mac || true)
-+		if [ -z "$BT_MAC" ]; then
-+			BT_MAC=$(read_mac_reversed /persist/bluetooth/.bt_nv.bin 3 || true)
-+		fi
-+		WLAN_MAC=$(read_mac_direct /persist/wlan_bt/wlan.mac || true)
-+		umount /persist 2>/dev/null || true
-+		log_msg "persist MACs: BT=${BT_MAC:-none} WLAN=${WLAN_MAC:-none}"
-+	else
-+		log_msg "failed to mount persist ($PERSIST_DEV)"
-+	fi
-+else
-+	log_msg "persist partition not found"
-+fi
-+
- ROOT_DEV=$(find_part userdata || true)
- if [ -z "$ROOT_DEV" ]; then
- 	rescue_shell "userdata partition not found"
-@@ -181,6 +293,9 @@ if [ -n "$VENDOR_DEV" ] && [ -d /vendor ]; then
- 	fi
- fi
- 
-+setup_gpu_env
-+setup_audio_config
-+
- INIT=""
- for cand in /sbin/init /usr/lib/systemd/systemd /bin/init; do
- 	if [ -x "/newroot${cand}" ]; then
-@@ -197,6 +312,51 @@ mount --move /proc /newroot/proc 2>/dev/null || true
- mount --move /sys /newroot/sys 2>/dev/null || true
- mount --move /dev /newroot/dev 2>/dev/null || true
- 
-+if [ -x /usr/bin/wayne-radio-start ]; then
-+	R=/newroot/var/lib/wayne-radio
-+	mkdir -p "$R/bin" "$R/lib"
-+	cp /usr/bin/rmtfs /usr/bin/tqftpserv /usr/bin/diag-router "$R/bin/" 2>/dev/null
-+	cp /usr/bin/btmgmt "$R/bin/" 2>/dev/null
-+	cp /usr/bin/wayne-radio-start "$R/start-radio" 2>/dev/null
-+	for f in /lib/ld-musl-aarch64.so.1 /usr/lib/ld-musl-aarch64.so.1; do
-+		[ -f "$f" ] && { cat "$f" > "$R/lib/ld-musl-aarch64.so.1"; break; }
-+	done
-+	ln -sf ld-musl-aarch64.so.1 "$R/lib/libc.musl-aarch64.so.1"
-+	for lib in libqrtr.so.1 libudev.so.1 libzstd.so.1 \
-+		libglib-2.0.so.0 libintl.so.8 libpcre2-8.so.0 libreadline.so.8 \
-+		libncursesw.so.6 libtinfo.so.6 libgcc_s.so.1 libz.so.1; do
-+		for d in /lib /usr/lib; do
-+			[ -e "$d/$lib" ] && { cat "$d/$lib" > "$R/lib/$lib"; break; }
-+		done
-+	done
-+	chmod 0755 "$R/start-radio" "$R/bin/"* "$R/lib/ld-musl-aarch64.so.1"
-+	setsid chroot /newroot /bin/sh /var/lib/wayne-radio/start-radio "$BT_MAC" \
-+		</newroot/dev/null >/newroot/dev/null 2>&1 &
-+fi
-+
-+if [ -n "$WLAN_MAC" ]; then
-+	i=0
-+	while [ ! -e /newroot/sys/class/net/wlan0 ] && [ "$i" -lt 150 ]; do
-+		sleep 0.1
-+		i=$((i + 1))
-+	done
-+	if [ -e /newroot/sys/class/net/wlan0 ]; then
-+		i=0
-+		while [ "$i" -lt 20 ]; do
-+			if /bin/busybox ip link set dev wlan0 down 2>/dev/null &&
-+			   /bin/busybox ip link set dev wlan0 address "$WLAN_MAC" 2>/dev/null; then
-+				log_msg "set wlan0 MAC to $WLAN_MAC"
-+				break
-+			fi
-+			sleep 0.2
-+			i=$((i + 1))
-+		done
-+		[ "$i" -lt 20 ] || log_msg "failed to set wlan0 MAC"
-+	else
-+		log_msg "wlan0 did not appear; skipping WLAN MAC"
-+	fi
-+fi
-+
- if [ -c /newroot/dev/ttyGS0 ]; then
- 	shell=""
- 	for s in /bin/sh /bin/bash /usr/bin/bash; do
 diff --git a/initramfs/start-radio b/initramfs/start-radio
 new file mode 100755
 index 0000000..088cab8
@@ -12063,3 +12400,154 @@ index 0000000..754c2a7
 + CONFIG_DRM=y
 + CONFIG_DRM_PANIC=y
 + CONFIG_DRM_PANIC_SCREEN="kmsg"
+diff --git a/rootfs-files/etc/NetworkManager/conf.d/99-disable-wifi-powersave.conf b/rootfs-files/etc/NetworkManager/conf.d/99-disable-wifi-powersave.conf
+new file mode 100644
+index 0000000..111af0b
+--- /dev/null
++++ b/rootfs-files/etc/NetworkManager/conf.d/99-disable-wifi-powersave.conf
+@@ -0,0 +1,2 @@
++[connection]
++wifi.powersave = 2
+diff --git a/rootfs-files/etc/deviceinfo b/rootfs-files/etc/deviceinfo
+new file mode 100644
+index 0000000..90d2d2b
+--- /dev/null
++++ b/rootfs-files/etc/deviceinfo
+@@ -0,0 +1,4 @@
++deviceinfo_format_version="0"
++deviceinfo_name="Generic"
++deviceinfo_codename="generic"
++deviceinfo_arch="aarch64"
+diff --git a/rootfs-files/etc/polkit-1/rules.d/50-disable-suspend.rules b/rootfs-files/etc/polkit-1/rules.d/50-disable-suspend.rules
+new file mode 100644
+index 0000000..1d0d2b7
+--- /dev/null
++++ b/rootfs-files/etc/polkit-1/rules.d/50-disable-suspend.rules
+@@ -0,0 +1,8 @@
++polkit.addRule(function(action, subject) {
++    if (action.id == "org.freedesktop.login1.suspend" ||
++        action.id == "org.freedesktop.login1.suspend-multiple-sessions" ||
++        action.id == "org.freedesktop.login1.hibernate" ||
++        action.id == "org.freedesktop.login1.hibernate-multiple-sessions") {
++        return polkit.Result.NO;
++    }
++});
+diff --git a/rootfs-files/etc/profile.d/50-openrc-user-dbus.sh b/rootfs-files/etc/profile.d/50-openrc-user-dbus.sh
+new file mode 100644
+index 0000000..b2e0317
+--- /dev/null
++++ b/rootfs-files/etc/profile.d/50-openrc-user-dbus.sh
+@@ -0,0 +1,4 @@
++# Use the OpenRC user session D-Bus daemon if no session bus is configured.
++if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
++	export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
++fi
+diff --git a/rootfs-files/etc/resolv.conf b/rootfs-files/etc/resolv.conf
+new file mode 100644
+index 0000000..8dda3fc
+--- /dev/null
++++ b/rootfs-files/etc/resolv.conf
+@@ -0,0 +1 @@
++nameserver 1.1.1.1
+diff --git a/rootfs-files/etc/ssh/sshd_config.d/90-pmos-rootfs.conf b/rootfs-files/etc/ssh/sshd_config.d/90-pmos-rootfs.conf
+new file mode 100644
+index 0000000..e7d2931
+--- /dev/null
++++ b/rootfs-files/etc/ssh/sshd_config.d/90-pmos-rootfs.conf
+@@ -0,0 +1,3 @@
++PasswordAuthentication yes
++KbdInteractiveAuthentication yes
++PermitRootLogin no
+diff --git a/rootfs-files/etc/xdg/kscreenlockerrc b/rootfs-files/etc/xdg/kscreenlockerrc
+new file mode 100644
+index 0000000..8a52bc5
+--- /dev/null
++++ b/rootfs-files/etc/xdg/kscreenlockerrc
+@@ -0,0 +1,3 @@
++[Daemon]
++Autolock=false
++LockOnResume=false
+diff --git a/rootfs-files/etc/xdg/powerdevilrc b/rootfs-files/etc/xdg/powerdevilrc
+new file mode 100644
+index 0000000..34fb9a2
+--- /dev/null
++++ b/rootfs-files/etc/xdg/powerdevilrc
+@@ -0,0 +1,26 @@
++[AC][Display]
++DimDisplayWhenIdle=false
++DimDisplayIdleTimeoutSec=0
++TurnOffDisplayWhenIdle=false
++TurnOffDisplayIdleTimeoutSec=0
++
++[AC][SuspendAndShutdown]
++AutoSuspendIdleTimeoutSec=0
++
++[Battery][Display]
++DimDisplayWhenIdle=false
++DimDisplayIdleTimeoutSec=0
++TurnOffDisplayWhenIdle=false
++TurnOffDisplayIdleTimeoutSec=0
++
++[Battery][SuspendAndShutdown]
++AutoSuspendIdleTimeoutSec=0
++
++[LowBattery][Display]
++DimDisplayWhenIdle=false
++DimDisplayIdleTimeoutSec=0
++TurnOffDisplayWhenIdle=false
++TurnOffDisplayIdleTimeoutSec=0
++
++[LowBattery][SuspendAndShutdown]
++AutoSuspendIdleTimeoutSec=0
+diff --git a/rootfs-files/usr/local/lib/inhibit-suspend b/rootfs-files/usr/local/lib/inhibit-suspend
+new file mode 100755
+index 0000000..9ce07f2
+--- /dev/null
++++ b/rootfs-files/usr/local/lib/inhibit-suspend
+@@ -0,0 +1,2 @@
++#!/bin/sh
++exit 254
+diff --git a/rootfs-fragments/etc/inittab b/rootfs-fragments/etc/inittab
+new file mode 100644
+index 0000000..7adf732
+--- /dev/null
++++ b/rootfs-fragments/etc/inittab
+@@ -0,0 +1 @@
++ttyMSM0::respawn:/sbin/getty -L 115200 ttyMSM0 vt100
+diff --git a/rootfs-fragments/etc/modules b/rootfs-fragments/etc/modules
+new file mode 100644
+index 0000000..a517c48
+--- /dev/null
++++ b/rootfs-fragments/etc/modules
+@@ -0,0 +1 @@
++fuse
+diff --git a/rootfs-fragments/etc/sleep-inhibitor.conf b/rootfs-fragments/etc/sleep-inhibitor.conf
+new file mode 100644
+index 0000000..aa32df6
+--- /dev/null
++++ b/rootfs-fragments/etc/sleep-inhibitor.conf
+@@ -0,0 +1,5 @@
++
++  - path: /usr/local/lib/inhibit-suspend
++    name: Suspend disabled
++    period: .1
++    what: sleep
+diff --git a/rootfs-templates/etc/fstab b/rootfs-templates/etc/fstab
+new file mode 100644
+index 0000000..d34ca11
+--- /dev/null
++++ b/rootfs-templates/etc/fstab
+@@ -0,0 +1,4 @@
++UUID=@ROOT_UUID@ / ext4 defaults,noatime 0 1
++proc /proc proc defaults 0 0
++sysfs /sys sysfs defaults 0 0
++tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0
+diff --git a/rootfs-templates/etc/hosts b/rootfs-templates/etc/hosts
+new file mode 100644
+index 0000000..dbc46ff
+--- /dev/null
++++ b/rootfs-templates/etc/hosts
+@@ -0,0 +1,3 @@
++127.0.0.1 localhost
++::1 localhost
++127.0.1.1 @PMOS_HOSTNAME@

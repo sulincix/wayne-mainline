@@ -1,0 +1,4 @@
+UUID=@ROOT_UUID@ / ext4 defaults,noatime 0 1
+proc /proc proc defaults 0 0
+sysfs /sys sysfs defaults 0 0
+tmpfs /tmp tmpfs defaults,noatime,mode=1777 0 0

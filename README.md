@@ -19,9 +19,12 @@ only model-specific differences.
 | --- | --- |
 | `build.sh` | One-shot build: fetch source, apply patches, compile, package kernel/vendor images |
 | `build-rootfs.sh` | Build generic postmarketOS v26.12 (Alpine 3.25) rootfs as `userdata.img` |
+| `rootfs-files/` | Static files copied into the generic rootfs by `build-rootfs.sh` |
+| `rootfs-fragments/` | Config snippets appended by `build-rootfs.sh` |
+| `rootfs-templates/` | Templates rendered by `build-rootfs.sh` (`hosts`, `fstab`) |
 | `keys/` | postmarketOS repository public key used by `build-rootfs.sh` |
-| `initramfs/init` | Initramfs init script (vendor mount, module loading, userdata handoff) |
-| `initramfs/audio/` | SDM660 ALSA UCM and WirePlumber configs installed into the rootfs by the initramfs |
+| `initramfs/init` | Minimal initramfs entrypoint; loads ordered scripts from `initramfs/lib/` and `initramfs/parts/` |
+| `initramfs/rootfs/` | Device rootfs overlay (Freedreno env, SDM660 ALSA UCM, WirePlumber config) copied into `/newroot` at boot |
 | `mkbootimg.py` | Standalone Android boot image v0 writer/verifier (called by `build.sh`) |
 | `patches/` | Wayne DTS/config/display/Bluetooth patches |
 | `firmware/` | Device firmware (WCN3990, QCA, Adreno, Venus, WLAN config, sensor registry) embedded into `vendor.img` |
@@ -235,14 +238,11 @@ Initramfs `/init` flow (`initramfs/init`):
    `/var/lib/wayne-radio` in the new root, starts `start-radio` chrooted to
    run them and bring up MSS so `ath10k`/WLAN works without rootfs services,
    waits for `wlan0` and programs its persist MAC before rootfs services
-   start, writes the Freedreno Adreno 512 workaround
-   (`FD_MESA_DEBUG=noblit,inorder,gmem`) into `/etc/profile.d`,
-   `/etc/tinydm.d/env-wayland.d` and `/etc/environment` so Plasma Mobile and
-   command-line users get it automatically, installs the SDM660 ALSA UCM
-   profile (`conf.d/sdm660/sdm660.conf`, `Xiaomi/jasmine/HiFi.conf`) and the
-   WirePlumber 16-bit PCM rule (`51-sdm660-speaker-s16.conf`) into the rootfs
-   so Plasma Mobile uses the speaker/headphones/microphone instead of a dummy
-   output, then runs `switch_root /newroot /sbin/init` (with
+   start, installs the initramfs rootfs overlay (the Freedreno Adreno 512
+   workaround `FD_MESA_DEBUG=noblit,inorder,gmem` in
+   `/etc/profile.d/90-freedreno-wayne.sh`, which is also sourced by
+   `tinydm-run-session` through `/etc/profile`, and the SDM660 ALSA UCM and
+   WirePlumber configs), then runs `switch_root /newroot /sbin/init` (with
    `/usr/lib/systemd/systemd` and `/bin/init` as fallbacks). `start-radio`
    also waits for rootfs udev to create `hci0` and sets its persistent
    Bluetooth MAC through `btmgmt`.

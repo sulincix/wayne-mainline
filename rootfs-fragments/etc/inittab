@@ -1,0 +1,1 @@
+ttyMSM0::respawn:/sbin/getty -L 115200 ttyMSM0 vt100

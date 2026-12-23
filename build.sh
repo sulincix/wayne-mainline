@@ -195,8 +195,11 @@ prepare_initramfs() {
 	done
 	install -m 0755 "$ROOT/initramfs/init" "$INITRAMFS_DIR/init"
 	install -m 0755 "$ROOT/initramfs/start-radio" "$INITRAMFS_DIR/usr/bin/wayne-radio-start"
-	mkdir -p "$INITRAMFS_DIR/usr/share/wayne/audio"
-	cp -a "$ROOT/initramfs/audio/." "$INITRAMFS_DIR/usr/share/wayne/audio/"
+	mkdir -p "$INITRAMFS_DIR/usr/share/wayne/init" \
+		"$INITRAMFS_DIR/usr/share/wayne/rootfs"
+	cp -a "$ROOT/initramfs/lib" "$INITRAMFS_DIR/usr/share/wayne/init/"
+	cp -a "$ROOT/initramfs/parts" "$INITRAMFS_DIR/usr/share/wayne/init/"
+	cp -a "$ROOT/initramfs/rootfs/." "$INITRAMFS_DIR/usr/share/wayne/rootfs/"
 	( cd "$INITRAMFS_DIR" && find . -print0 |
 		cpio --null -o -H newc --owner=0:0 2>/dev/null | gzip -9 > "$INITRAMFS" )
 }
