@@ -1,0 +1,175 @@
+From: revive
+Subject: [PATCH] ASoC: tas2557: fix ASI word length and DAC gain scale
+
+The driver forced ASI1/ASI2 to 32-bit I2S word length via
+tas2557_startup_data (0x18) regardless of the PCM format.  Primary MI2S
+runs 16-bit stereo at 48 kHz with BCLK 1.536 MHz, i.e. 16 bits per
+channel, so the amplifier was mis-framing samples.  Cache the DAI format
+and derive the ASI word length from the active stream width, reapplying
+it after every firmware reset.
+
+Also correct the Speaker Playback Volume TLV scale: the TAS2557
+SPK_GAIN_EDGE DAC_GAIN field is 0..15 dB in 1 dB steps, not -28..+2 dB.
+---
+--- a/sound/soc/codecs/tas2557.c
++++ b/sound/soc/codecs/tas2557.c
+@@ -140,6 +140,9 @@
+ 	 */
+ 	unsigned int asi_offset;
+ 	int tdm_slot_width;
++	/* ASI format bits cached across resets (format + word length) */
++	unsigned int dai_fmt;
++	unsigned int word_length;
+ 
+ 	/* Health tracking */
+ 	unsigned int restart_count;
+@@ -196,7 +199,6 @@
+ 	TAS2557_GPIO6_PIN_REG,            0x01,	/* GPIO6 = ASI2 WCLK input */
+ 	TAS2557_GPIO8_PIN_REG,            0x02,	/* GPIO8 = ASI2 DIN */
+ 	TAS2557_GPIO5_PIN_REG,            0x01,	/* GPIO5 = ASI2 BCLK input */
+-	TAS2557_ASI2_DAC_FORMAT_REG,      0x18,	/* ASI2: 32-bit I2S */
+ 	TAS2557_ASI2_BDIV_CLK_SEL_REG,   0x01,
+ 	TAS2557_ASI2_BDIV_CLK_RATIO_REG, 0x01,
+ 	TAS2557_ASI2_BDIV_CLK_RATIO_REG, 0x81,	/* power up BDIV */
+@@ -390,6 +392,21 @@
+ 	return ret;
+ }
+ 
++static int tas2557_apply_asi_format(struct tas2557_priv *tas2557)
++{
++	unsigned int val = tas2557->dai_fmt | tas2557->word_length;
++	unsigned int mask = TAS2557_FORMAT_MASK | TAS2557_WORDLENGTH_MASK;
++	int ret;
++
++	ret = tas2557_dev_update_bits(tas2557, TAS2557_ASI1_DAC_FORMAT_REG,
++				      mask, val);
++	if (ret < 0)
++		return ret;
++
++	return tas2557_dev_update_bits(tas2557, TAS2557_ASI2_DAC_FORMAT_REG,
++				       mask, val);
++}
++
+ /*
+  * tas2557_load_data - walk a null-terminated {reg,val} sequence table
+  *
+@@ -1650,6 +1667,14 @@
+ 			return ret;
+ 		}
+ 
++		/* Re-apply the ASI format/word length cleared by the reset. */
++		ret = tas2557_apply_asi_format(tas2557);
++		if (ret < 0) {
++			dev_err(tas2557->dev,
++				"ASI format apply failed: %d\n", ret);
++			return ret;
++		}
++
+ 		/* Configure current/voltage sense output slots */
+ 		if (tas2557->isense_enabled || tas2557->vsense_enabled) {
+ 			unsigned int sns = 0;
+@@ -1742,7 +1767,7 @@
+ 	struct snd_soc_component *component = dai->component;
+ 	struct tas2557_priv *tas2557 = snd_soc_component_get_drvdata(component);
+ 	unsigned int rate = params_rate(params);
+-	unsigned int width, offset;
++	unsigned int width, offset, wordlen;
+ 	int ret;
+ 
+ 	mutex_lock(&tas2557->lock);
+@@ -1754,20 +1779,41 @@
+ 	tas2557->sample_rate = rate;
+ 
+ 	/*
+-	 * The ASI word length is fixed by tas2557_startup_data to match
+-	 * what the DSP firmware expects; it does not depend on the stream
+-	 * format, so no WORDLENGTH bits are written here.  Only the
+-	 * channel data-slot offset (in BCLK cycles) depends on the
+-	 * stream: channel 0 sits at offset 0 (I2S already delays the data
+-	 * one BCLK; an extra 1 reads every sample a bit late and wraps
+-	 * anything above half scale); later channels follow, width*2 apart.
++	 * The ASI word length must match the stream's sample width (for
++	 * the 16-bit stream on Primary MI2S, BCLK 1.536 MHz at 48 kHz is
++	 * 16 bits per channel).  The channel data-slot offset depends on
++	 * the slot width; channel 0 uses offset 0 because I2S already
++	 * delays data by one BCLK.
+ 	 */
++	switch (params_width(params)) {
++	case 16:
++		wordlen = TAS2557_WORDLENGTH_16BIT;
++		break;
++	case 20:
++		wordlen = TAS2557_WORDLENGTH_20BIT;
++		break;
++	case 24:
++		wordlen = TAS2557_WORDLENGTH_24BIT;
++		break;
++	case 32:
++		wordlen = TAS2557_WORDLENGTH_32BIT;
++		break;
++	default:
++		mutex_unlock(&tas2557->lock);
++		return -EINVAL;
++	}
++	tas2557->word_length = wordlen;
++
+ 	width = tas2557->tdm_slot_width > 0 ? tas2557->tdm_slot_width :
+ 					      params_physical_width(params);
+ 	offset = (tas2557->channel == 0) ? 0 : width * 2;
+ 	tas2557->asi_offset = offset;
+ 
+ 	/* Playback runs over ASI2; ASI1 is programmed too (per TI driver) */
++	ret = tas2557_apply_asi_format(tas2557);
++	if (ret < 0)
++		dev_warn(tas2557->dev, "ASI format write failed: %d\n", ret);
++
+ 	ret = tas2557_dev_write(tas2557, TAS2557_ASI2_OFFSET1_REG, offset);
+ 	if (ret < 0)
+ 		dev_warn(tas2557->dev, "ASI2 offset write failed: %d\n", ret);
+@@ -1776,8 +1822,8 @@
+ 	if (ret < 0)
+ 		dev_warn(tas2557->dev, "ASI1 offset write failed: %d\n", ret);
+ 
+-	dev_dbg(tas2557->dev, "ASI: %s channel, offset=%u BCLK cycles\n",
+-		tas2557->channel ? "right" : "left", offset);
++	dev_dbg(tas2557->dev, "ASI: %s channel, offset=%u BCLK cycles, wordlen=%u\n",
++		tas2557->channel ? "right" : "left", offset, params_width(params));
+ 
+ 	/*
+ 	 * PLL (MAIN_CLKIN, PLL_CLKIN, PLL J/P/D/N) is not configured here.
+@@ -1817,12 +1863,8 @@
+ 	}
+ 
+ 	mutex_lock(&tas2557->lock);
+-	ret = tas2557_dev_update_bits(tas2557, TAS2557_ASI1_DAC_FORMAT_REG,
+-				      TAS2557_FORMAT_MASK, asi_fmt);
+-	if (ret >= 0)
+-		ret = tas2557_dev_update_bits(tas2557,
+-					      TAS2557_ASI2_DAC_FORMAT_REG,
+-					      TAS2557_FORMAT_MASK, asi_fmt);
++	tas2557->dai_fmt = asi_fmt;
++	ret = tas2557_apply_asi_format(tas2557);
+ 	mutex_unlock(&tas2557->lock);
+ 
+ 	return ret;
+@@ -1964,7 +2006,7 @@
+  * ALSA mixer controls
+  * =========================================================================
+  */
+-static DECLARE_TLV_DB_SCALE(tas2557_dac_tlv, -2800, 200, 0);
++static DECLARE_TLV_DB_SCALE(tas2557_dac_tlv, 0, 100, 0);
+ 
+ static int tas2557_volume_get(struct snd_kcontrol *kc,
+ 			      struct snd_ctl_elem_value *ucontrol)
+@@ -2345,8 +2387,10 @@
+ 	init_completion(&tas2557->fw_done);
+ 	tas2557->fw_requested = false;
+ 
+-	/* Default gain (0 dB) */
++	/* Default gain (15 dB) and 16-bit I2S until configured by ASoC */
+ 	tas2557->dac_gain = TAS2557_DAC_GAIN_MAX;
++	tas2557->dai_fmt = TAS2557_FORMAT_I2S;
++	tas2557->word_length = TAS2557_WORDLENGTH_16BIT;
+ 
+ 	/* The device comes out of reset muted */
+ 	tas2557->muted = true;

@@ -100,7 +100,14 @@ SDM660; the Mi A2/Wayne display (Novatek NT36672A), touchscreen, audio
 10. `arm64: configs: wayne: enable the Qualcomm CCI I2C controller`
    - Enables `CONFIG_I2C_QCOM_CCI`, required to instantiate the IMX376/IMX486
      sensors and DW9763/DW9768 VCMs on the CCI buses.
-11. `firmware/qcom/sensors/sns.reg`
+11. `ASoC: tas2557: fix ASI word length and DAC gain scale`
+   - The driver forced ASI1/ASI2 to 32-bit I2S word length regardless of the
+     PCM format; Primary MI2S carries 16-bit stereo at 48 kHz/1.536 MHz. It now
+     derives the word length from the stream and reapplies it after the
+     firmware reset. The Speaker Playback Volume TLV scale is also corrected
+     to the TAS2557 datasheet's 0..15 dB range, and the UCM Speaker path sets
+     the initial DAC gain to 15.
+12. `firmware/qcom/sensors/sns.reg`
    - Sensor registry generated from the stock `sensor_def_qcomdev.conf` for
      `qcom_sns_reg` / Snapdragon Sensor Core (`qcom_smgr` IIO sensors),
      exposed as both `sns.reg` and `sns.reg-xiaomi,wayne`.

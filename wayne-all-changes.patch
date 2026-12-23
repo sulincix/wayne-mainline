@@ -16,7 +16,7 @@ index 8993df9..bed3371 100644
 +*~
 +.DS_Store
 diff --git a/README.md b/README.md
-index aec36a7..c466321 100644
+index aec36a7..6d8ea5b 100644
 --- a/README.md
 +++ b/README.md
 @@ -5,10 +5,13 @@ Snapdragon 660). The Mi 6X shares its board design with the Xiaomi Mi A2
@@ -51,7 +51,7 @@ index aec36a7..c466321 100644
  | `mkbootimg.py` | Standalone Android boot image v0 writer/verifier (called by `build.sh`) |
  | `patches/` | Wayne DTS/config/display/Bluetooth patches |
  | `firmware/` | Device firmware (WCN3990, QCA, Adreno, Venus, WLAN config, sensor registry) embedded into `vendor.img` |
-@@ -71,9 +78,32 @@ SDM660; the Mi A2/Wayne display (Novatek NT36672A), touchscreen, audio
+@@ -71,9 +78,39 @@ SDM660; the Mi A2/Wayne display (Novatek NT36672A), touchscreen, audio
       pulse does not reliably reset the controller. The setup is now done once
       and the controller stays running across HCI open/close, avoiding the
       second TLV download timeout when userspace sets the public address.
@@ -78,7 +78,14 @@ index aec36a7..c466321 100644
 +10. `arm64: configs: wayne: enable the Qualcomm CCI I2C controller`
 +   - Enables `CONFIG_I2C_QCOM_CCI`, required to instantiate the IMX376/IMX486
 +     sensors and DW9763/DW9768 VCMs on the CCI buses.
-+11. `firmware/qcom/sensors/sns.reg`
++11. `ASoC: tas2557: fix ASI word length and DAC gain scale`
++   - The driver forced ASI1/ASI2 to 32-bit I2S word length regardless of the
++     PCM format; Primary MI2S carries 16-bit stereo at 48 kHz/1.536 MHz. It now
++     derives the word length from the stream and reapplies it after the
++     firmware reset. The Speaker Playback Volume TLV scale is also corrected
++     to the TAS2557 datasheet's 0..15 dB range, and the UCM Speaker path sets
++     the initial DAC gain to 15.
++12. `firmware/qcom/sensors/sns.reg`
     - Sensor registry generated from the stock `sensor_def_qcomdev.conf` for
 -     `qcom_sns_reg` / Snapdragon Sensor Core (`qcom_smgr` IIO sensors).
 +     `qcom_sns_reg` / Snapdragon Sensor Core (`qcom_smgr` IIO sensors),
@@ -86,7 +93,7 @@ index aec36a7..c466321 100644
  
  ## Build
  
-@@ -104,9 +134,39 @@ After a successful build, the project root contains `boot.img` and
+@@ -104,9 +141,39 @@ After a successful build, the project root contains `boot.img` and
  
  The rootfs is built without `pmbootstrap`: `apk.static` installs Alpine 3.25
  and postmarketOS v26.12 packages directly into a staging directory, then packs
@@ -129,7 +136,7 @@ index aec36a7..c466321 100644
  
  Requirements on the host: root access, `qemu-aarch64` binfmt_misc, `mke2fs`,
  `e2fsck`, `img2simg`/`simg2img` (`android-sdk-libsparse-utils`), `chroot`,
-@@ -118,7 +178,7 @@ sudo ./build-rootfs.sh
+@@ -118,7 +185,7 @@ sudo ./build-rootfs.sh
  
  Optional environment variables:
  
@@ -138,7 +145,7 @@ index aec36a7..c466321 100644
  - `PMOS_USER=user`, `PMOS_PASSWORD=147147` — initial account credentials
  - `PMOS_HOSTNAME=postmarketos` — image hostname
  - `PMOS_EXTRA_PACKAGES` — space-separated extra packages
-@@ -139,9 +199,11 @@ defaults the login is `user` / `147147`; change it through
+@@ -139,9 +206,11 @@ defaults the login is `user` / `147147`; change it through
  - page size: 4096, base: `0x00000000`, kernel offset: `0x00008000`,
    ramdisk offset: `0x01000000`, tags offset: `0x00000100`
  - kernel payload: `Image.gz` + `sdm660-xiaomi-wayne.dtb` (`Image.gz-dtb`)
@@ -153,7 +160,7 @@ index aec36a7..c466321 100644
  
  Initramfs `/init` flow (`initramfs/init`):
  
-@@ -158,7 +220,12 @@ Initramfs `/init` flow (`initramfs/init`):
+@@ -158,7 +227,12 @@ Initramfs `/init` flow (`initramfs/init`):
     (`PARTNAME=vendor`) with `/dev/disk/by-partlabel/vendor` as fallback,
     mounts it read-only on `/vendor`, then bind-mounts
     `/vendor/lib/modules` on `/lib/modules` and, when present,
@@ -167,7 +174,7 @@ index aec36a7..c466321 100644
  3. Loads essential modules with BusyBox `modprobe` (`msm`,
     `panel-novatek-nt36672a`, `novatek-nvt-ts`, USB and remoteproc drivers
     when present).
-@@ -166,8 +233,20 @@ Initramfs `/init` flow (`initramfs/init`):
+@@ -166,8 +240,20 @@ Initramfs `/init` flow (`initramfs/init`):
     `/newroot` (falling back to read-only/auto), moves the `/vendor` mount to
     `/newroot/vendor`, bind-mounts `vendor` modules/firmware into
     `/newroot/lib/modules` and `/newroot/lib/firmware`, moves `/proc`, `/sys`
@@ -190,7 +197,7 @@ index aec36a7..c466321 100644
  5. On any failure (missing `vendor`, missing/unmountable `userdata`, no init
     found) it prints a diagnostic and opens a rescue shell on `/dev/console`
     (display `tty0` / serial `ttyMSM0`), plus a passwordless root shell on
-@@ -177,13 +256,14 @@ Initramfs `/init` flow (`initramfs/init`):
+@@ -177,13 +263,14 @@ Initramfs `/init` flow (`initramfs/init`):
  
  - Ext4 filesystem labelled `vendor`; minimum size is 512 MiB
    (`VENDOR_SIZE_MB`) or larger if the content requires it.
@@ -207,7 +214,7 @@ index aec36a7..c466321 100644
  
  **Device management (`devd`) recommendation:** the initramfs uses kernel
  `devtmpfs` plus BusyBox `mdev` rather than a custom `devd` or udev. It is
-@@ -208,7 +288,10 @@ Partition discovery is done independently by scanning `/sys` for
+@@ -208,7 +295,10 @@ Partition discovery is done independently by scanning `/sys` for
    `fastboot flash userdata userdata.img` (this erases existing user data).
    The initramfs mounts `userdata`, grows the filesystem, and starts its init
    (OpenRC `/sbin/init` for the postmarketOS image); otherwise it drops to the
@@ -219,7 +226,7 @@ index aec36a7..c466321 100644
  - The initramfs loads modules from `vendor.img`; the root filesystem can use
    the same modules through `/lib/modules` after `switch_root`.
  
-@@ -223,30 +306,37 @@ Partition discovery is done independently by scanning `/sys` for
+@@ -223,30 +313,37 @@ Partition discovery is done independently by scanning `/sys` for
  | USB | DWC3 + QUSB2 PHY | Peripheral mode |
  | Display | Tianma `tl060fvxs16-00` + Novatek NT36672A | 1080x2160, WLED backlight |
  | Touch | Novatek NT36672A (`novatek,nt36672a-ts`) | Panel follower |
@@ -1101,10 +1108,10 @@ index 0000000..0ef0e71
 +export FD_MESA_DEBUG="${FD_MESA_DEBUG:-noblit,inorder,gmem}"
 diff --git a/initramfs/rootfs/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf b/initramfs/rootfs/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf
 new file mode 100644
-index 0000000..6f5b9ac
+index 0000000..942e373
 --- /dev/null
 +++ b/initramfs/rootfs/usr/share/alsa/ucm2/Xiaomi/jasmine/HiFi.conf
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,135 @@
 +# Xiaomi Mi A2 audio paths. One playback stream (MultiMedia1, hw:0) is routed by the ADSP to
 +# either the TAS2557 speaker amplifier (Primary MI2S) or the PM660L codec (internal MI2S 0:
 +# earpiece, headphones). The microphones come in on internal MI2S 3 to MultiMedia2 (hw:1).
@@ -1130,6 +1137,7 @@ index 0000000..6f5b9ac
 +	]
 +	EnableSequence [
 +		cset "name='PRI_MI2S_RX Audio Mixer MultiMedia1' 1"
++		cset "name='Speaker Playback Volume' 15"
 +	]
 +	DisableSequence [
 +		cset "name='PRI_MI2S_RX Audio Mixer MultiMedia1' 0"
@@ -12406,6 +12414,187 @@ index 0000000..754c2a7
 + CONFIG_DRM=y
 + CONFIG_DRM_PANIC=y
 + CONFIG_DRM_PANIC_SCREEN="kmsg"
+diff --git a/patches/0011-asoc-tas2557-fix-asi-word-length-and-gain-scale.patch b/patches/0011-asoc-tas2557-fix-asi-word-length-and-gain-scale.patch
+new file mode 100644
+index 0000000..3d9097e
+--- /dev/null
++++ b/patches/0011-asoc-tas2557-fix-asi-word-length-and-gain-scale.patch
+@@ -0,0 +1,175 @@
++From: revive
++Subject: [PATCH] ASoC: tas2557: fix ASI word length and DAC gain scale
++
++The driver forced ASI1/ASI2 to 32-bit I2S word length via
++tas2557_startup_data (0x18) regardless of the PCM format.  Primary MI2S
++runs 16-bit stereo at 48 kHz with BCLK 1.536 MHz, i.e. 16 bits per
++channel, so the amplifier was mis-framing samples.  Cache the DAI format
++and derive the ASI word length from the active stream width, reapplying
++it after every firmware reset.
++
++Also correct the Speaker Playback Volume TLV scale: the TAS2557
++SPK_GAIN_EDGE DAC_GAIN field is 0..15 dB in 1 dB steps, not -28..+2 dB.
++---
++--- a/sound/soc/codecs/tas2557.c
+++++ b/sound/soc/codecs/tas2557.c
++@@ -140,6 +140,9 @@
++ 	 */
++ 	unsigned int asi_offset;
++ 	int tdm_slot_width;
+++	/* ASI format bits cached across resets (format + word length) */
+++	unsigned int dai_fmt;
+++	unsigned int word_length;
++ 
++ 	/* Health tracking */
++ 	unsigned int restart_count;
++@@ -196,7 +199,6 @@
++ 	TAS2557_GPIO6_PIN_REG,            0x01,	/* GPIO6 = ASI2 WCLK input */
++ 	TAS2557_GPIO8_PIN_REG,            0x02,	/* GPIO8 = ASI2 DIN */
++ 	TAS2557_GPIO5_PIN_REG,            0x01,	/* GPIO5 = ASI2 BCLK input */
++-	TAS2557_ASI2_DAC_FORMAT_REG,      0x18,	/* ASI2: 32-bit I2S */
++ 	TAS2557_ASI2_BDIV_CLK_SEL_REG,   0x01,
++ 	TAS2557_ASI2_BDIV_CLK_RATIO_REG, 0x01,
++ 	TAS2557_ASI2_BDIV_CLK_RATIO_REG, 0x81,	/* power up BDIV */
++@@ -390,6 +392,21 @@
++ 	return ret;
++ }
++ 
+++static int tas2557_apply_asi_format(struct tas2557_priv *tas2557)
+++{
+++	unsigned int val = tas2557->dai_fmt | tas2557->word_length;
+++	unsigned int mask = TAS2557_FORMAT_MASK | TAS2557_WORDLENGTH_MASK;
+++	int ret;
+++
+++	ret = tas2557_dev_update_bits(tas2557, TAS2557_ASI1_DAC_FORMAT_REG,
+++				      mask, val);
+++	if (ret < 0)
+++		return ret;
+++
+++	return tas2557_dev_update_bits(tas2557, TAS2557_ASI2_DAC_FORMAT_REG,
+++				       mask, val);
+++}
+++
++ /*
++  * tas2557_load_data - walk a null-terminated {reg,val} sequence table
++  *
++@@ -1650,6 +1667,14 @@
++ 			return ret;
++ 		}
++ 
+++		/* Re-apply the ASI format/word length cleared by the reset. */
+++		ret = tas2557_apply_asi_format(tas2557);
+++		if (ret < 0) {
+++			dev_err(tas2557->dev,
+++				"ASI format apply failed: %d\n", ret);
+++			return ret;
+++		}
+++
++ 		/* Configure current/voltage sense output slots */
++ 		if (tas2557->isense_enabled || tas2557->vsense_enabled) {
++ 			unsigned int sns = 0;
++@@ -1742,7 +1767,7 @@
++ 	struct snd_soc_component *component = dai->component;
++ 	struct tas2557_priv *tas2557 = snd_soc_component_get_drvdata(component);
++ 	unsigned int rate = params_rate(params);
++-	unsigned int width, offset;
+++	unsigned int width, offset, wordlen;
++ 	int ret;
++ 
++ 	mutex_lock(&tas2557->lock);
++@@ -1754,20 +1779,41 @@
++ 	tas2557->sample_rate = rate;
++ 
++ 	/*
++-	 * The ASI word length is fixed by tas2557_startup_data to match
++-	 * what the DSP firmware expects; it does not depend on the stream
++-	 * format, so no WORDLENGTH bits are written here.  Only the
++-	 * channel data-slot offset (in BCLK cycles) depends on the
++-	 * stream: channel 0 sits at offset 0 (I2S already delays the data
++-	 * one BCLK; an extra 1 reads every sample a bit late and wraps
++-	 * anything above half scale); later channels follow, width*2 apart.
+++	 * The ASI word length must match the stream's sample width (for
+++	 * the 16-bit stream on Primary MI2S, BCLK 1.536 MHz at 48 kHz is
+++	 * 16 bits per channel).  The channel data-slot offset depends on
+++	 * the slot width; channel 0 uses offset 0 because I2S already
+++	 * delays data by one BCLK.
++ 	 */
+++	switch (params_width(params)) {
+++	case 16:
+++		wordlen = TAS2557_WORDLENGTH_16BIT;
+++		break;
+++	case 20:
+++		wordlen = TAS2557_WORDLENGTH_20BIT;
+++		break;
+++	case 24:
+++		wordlen = TAS2557_WORDLENGTH_24BIT;
+++		break;
+++	case 32:
+++		wordlen = TAS2557_WORDLENGTH_32BIT;
+++		break;
+++	default:
+++		mutex_unlock(&tas2557->lock);
+++		return -EINVAL;
+++	}
+++	tas2557->word_length = wordlen;
+++
++ 	width = tas2557->tdm_slot_width > 0 ? tas2557->tdm_slot_width :
++ 					      params_physical_width(params);
++ 	offset = (tas2557->channel == 0) ? 0 : width * 2;
++ 	tas2557->asi_offset = offset;
++ 
++ 	/* Playback runs over ASI2; ASI1 is programmed too (per TI driver) */
+++	ret = tas2557_apply_asi_format(tas2557);
+++	if (ret < 0)
+++		dev_warn(tas2557->dev, "ASI format write failed: %d\n", ret);
+++
++ 	ret = tas2557_dev_write(tas2557, TAS2557_ASI2_OFFSET1_REG, offset);
++ 	if (ret < 0)
++ 		dev_warn(tas2557->dev, "ASI2 offset write failed: %d\n", ret);
++@@ -1776,8 +1822,8 @@
++ 	if (ret < 0)
++ 		dev_warn(tas2557->dev, "ASI1 offset write failed: %d\n", ret);
++ 
++-	dev_dbg(tas2557->dev, "ASI: %s channel, offset=%u BCLK cycles\n",
++-		tas2557->channel ? "right" : "left", offset);
+++	dev_dbg(tas2557->dev, "ASI: %s channel, offset=%u BCLK cycles, wordlen=%u\n",
+++		tas2557->channel ? "right" : "left", offset, params_width(params));
++ 
++ 	/*
++ 	 * PLL (MAIN_CLKIN, PLL_CLKIN, PLL J/P/D/N) is not configured here.
++@@ -1817,12 +1863,8 @@
++ 	}
++ 
++ 	mutex_lock(&tas2557->lock);
++-	ret = tas2557_dev_update_bits(tas2557, TAS2557_ASI1_DAC_FORMAT_REG,
++-				      TAS2557_FORMAT_MASK, asi_fmt);
++-	if (ret >= 0)
++-		ret = tas2557_dev_update_bits(tas2557,
++-					      TAS2557_ASI2_DAC_FORMAT_REG,
++-					      TAS2557_FORMAT_MASK, asi_fmt);
+++	tas2557->dai_fmt = asi_fmt;
+++	ret = tas2557_apply_asi_format(tas2557);
++ 	mutex_unlock(&tas2557->lock);
++ 
++ 	return ret;
++@@ -1964,7 +2006,7 @@
++  * ALSA mixer controls
++  * =========================================================================
++  */
++-static DECLARE_TLV_DB_SCALE(tas2557_dac_tlv, -2800, 200, 0);
+++static DECLARE_TLV_DB_SCALE(tas2557_dac_tlv, 0, 100, 0);
++ 
++ static int tas2557_volume_get(struct snd_kcontrol *kc,
++ 			      struct snd_ctl_elem_value *ucontrol)
++@@ -2345,8 +2387,10 @@
++ 	init_completion(&tas2557->fw_done);
++ 	tas2557->fw_requested = false;
++ 
++-	/* Default gain (0 dB) */
+++	/* Default gain (15 dB) and 16-bit I2S until configured by ASoC */
++ 	tas2557->dac_gain = TAS2557_DAC_GAIN_MAX;
+++	tas2557->dai_fmt = TAS2557_FORMAT_I2S;
+++	tas2557->word_length = TAS2557_WORDLENGTH_16BIT;
++ 
++ 	/* The device comes out of reset muted */
++ 	tas2557->muted = true;
 diff --git a/rootfs-files/etc/NetworkManager/conf.d/99-disable-wifi-powersave.conf b/rootfs-files/etc/NetworkManager/conf.d/99-disable-wifi-powersave.conf
 new file mode 100644
 index 0000000..111af0b
